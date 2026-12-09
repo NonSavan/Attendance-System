@@ -38,6 +38,7 @@ them with the correct headers.
    | `Auth.gs` | `apps-script/Auth.gs` |
    | `Data.gs` | `apps-script/Data.gs` |
    | `Attendance.gs` | `apps-script/Attendance.gs` |
+   | `Checkin.gs` | `apps-script/Checkin.gs` |
    | `Reports.gs` | `apps-script/Reports.gs` |
    | `Dashboard.gs` | `apps-script/Dashboard.gs` |
    | `Admin.gs` | `apps-script/Admin.gs` |
@@ -47,7 +48,7 @@ them with the correct headers.
 > `apps-script/ALL_IN_ONE.gs`. Delete **every** existing script file in the
 > project (including any `*.gs.gs` or `appsscript.json.gs`), create **one**
 > script named `Code`, and paste the whole `ALL_IN_ONE.gs` into it. It contains
-> all ten modules in the correct order and passes the same test suite. Never add
+> all eleven modules in the correct order and passes the same test suite. Never add
 > `appsscript.json` as a *script* file — it is special (see step 4).
 
 4. Open **Project Settings** (gear icon) → enable
@@ -81,6 +82,12 @@ them with the correct headers.
 
 If you prefer a quick sanity check first, run **`selfTest`** and open
 **Execution log**.
+
+> **Upgrading an existing database (already seeded):** after pasting the new
+> backend, run **`setupDatabase`** once more. It is safe/idempotent: it creates
+> the new `CheckinSessions` and `CheckinRequests` tabs, then exits because the
+> Majors tab is not empty. No existing data is changed. Do this before deploying
+> the new Web App version.
 
 **What gets seeded**
 
@@ -207,6 +214,18 @@ needed for deep links.
 
 ---
 
+### B5. Cloudflare Pages (current hosting option)
+
+GitHub Pages works, but this repository is also set up for Cloudflare Pages:
+
+1. Cloudflare dashboard → **Workers & Pages → Create → Pages → Connect to Git**.
+2. Pick the repository; production branch `main`.
+3. Framework preset **None**, **build command empty**, **build output directory
+   `docs`**.
+4. **Save and deploy.** The site appears at `https://<project>.pages.dev`; every
+   push to `main` redeploys automatically. `.nojekyll` is harmless here, and hash
+   routing means no rewrite rules are needed.
+
 ## Part C — Custom domain with Cloudflare
 
 You need a domain whose DNS is managed by Cloudflare.
@@ -263,6 +282,21 @@ the UI setting and a `docs/CNAME` file both work, but use only one.
 
 ---
 
+### QR check-in test (after Part D)
+
+1. Sign in as `kann.sambath`, open **Mark Attendance**, choose the assignment/date
+   and click **QR check-in** — the modal shows a QR, a code and a countdown.
+2. On a phone, scan the QR (or open the app → **Check In** and type the code),
+   sign in as `student1`, then **Confirm attendance** → status becomes
+   **Waiting for approval**.
+3. In the lecturer modal, choose **Present** or **Late** and click **Approve**;
+   the student page flips to **Attendance recorded** and the sheet updates.
+4. Submit again from the student page — it stays **Approved** (no duplicate).
+   Try a rejected request and a closed/expired session to confirm the error
+   states.
+5. Only students need the `Student` role; non-owners get `FORBIDDEN`, and the
+   15-minute default expiry (or **End check-in**) blocks new submissions.
+
 ## Part E — Updating frontend and backend independently
 
 They are fully decoupled: the frontend only knows `API_URL`.
@@ -307,6 +341,9 @@ They are fully decoupled: the frontend only knows `API_URL`.
 | Redirect after a while / slow first call | Apps Script cold starts. First request can take a few seconds; retry logic is handled with a 30-second timeout. |
 | Dates appear as serial numbers | Keep `AttendanceDate`/date columns as `YYYY-MM-DD`. The backend normalises dates on read; do not hand-edit them into `mm/dd/yyyy`. |
 | Changes to backend not visible | Google caches the deployed version. Use **Manage deployments → Edit → New version** (Part E). |
+| QR code opens a blank/404 page | The link is built from the page's own origin. Open the app at its final Cloudflare Pages/custom-domain URL, not a temporary local file, then start the session again. |
+| QR check-in tabs missing | Run `setupDatabase()` once after deploying the new backend (Part A3). |
+| `CHECKIN_CLOSED` / `CHECKIN_NOT_FOUND` | The session expired, was ended, or the code is wrong. Ask the lecturer to start a new session. |
 | Duplicate attendance | Not possible: uniqueness is enforced under `LockService`. If you see two rows, they differ by `Session` or `Date` (check both). |
 
 ### Minimal permissions / scopes

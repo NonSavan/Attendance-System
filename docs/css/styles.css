@@ -373,3 +373,86 @@ button { font-family: inherit; }
   .toast-host { left: 16px; right: 16px; }
   .toast { max-width: none; }
 }
+
+/* ---------------------------------------------------------------------------
+ * Self check-in (student view) & QR modal
+ * ------------------------------------------------------------------------- */
+.badge-pending { background: var(--amber-bg); color: #92400e; }
+.badge-approved { background: var(--green-bg); color: #166534; }
+.badge-rejected { background: var(--red-bg); color: #991b1b; }
+.badge-expired { background: #eef2f8; color: #64748b; }
+
+.checkin-card { max-width: 620px; }
+.checkin-compact { max-width: 460px; }
+.checkin-top { display: flex; gap: 14px; align-items: flex-start; }
+.checkin-icon {
+  width: 46px; height: 46px; border-radius: 12px; flex: 0 0 auto;
+  display: grid; place-items: center; font-size: 22px; font-weight: 800;
+  color: #fff; background: linear-gradient(135deg, #2563eb, #1f3b57);
+}
+.checkin-top h3 { font-size: 18px; margin-bottom: 4px; }
+.checkin-student {
+  display: flex; align-items: center; gap: 12px;
+  margin: 18px 0; padding: 14px; border: 1px solid var(--line);
+  border-radius: 12px; background: #f8fafc;
+}
+.checkin-student span { display: block; }
+.checkin-form { margin-top: 14px; }
+.checkin-form .btn { margin-top: 12px; }
+
+.checkin-state { text-align: center; padding: 26px 16px 12px; }
+.checkin-state .state-icon {
+  width: 54px; height: 54px; margin: 0 auto 12px; border-radius: 999px;
+  display: grid; place-items: center; font-size: 26px; font-weight: 800;
+}
+.checkin-state h4 { font-size: 17px; margin-bottom: 6px; }
+.checkin-state p { color: var(--muted); font-size: 13.5px; margin-bottom: 14px; }
+.state-ok .state-icon { background: var(--green-bg); color: #166534; }
+.state-error .state-icon { background: var(--red-bg); color: #991b1b; }
+.state-pending .state-icon { background: var(--amber-bg); color: #92400e; }
+.checkin-confirm { margin-top: 8px; }
+.checkin-confirm .btn { margin-top: 12px; }
+
+.qr-panel { display: flex; flex-direction: column; gap: 18px; }
+.qr-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.qr-head h4 { font-size: 16px; margin-bottom: 4px; }
+.qr-body { display: flex; gap: 20px; align-items: center; }
+.qr-image {
+  flex: 0 0 auto; padding: 10px; background: #fff;
+  border: 1px solid var(--line); border-radius: 14px;
+}
+.qr-image img { display: block; width: 220px; height: 220px; }
+.qr-meta { min-width: 0; }
+.qr-code-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.qr-code {
+  font-size: 30px; font-weight: 800; letter-spacing: .18em;
+  color: #1f3b57; margin: 2px 0 8px;
+}
+.qr-link {
+  margin-top: 8px; font-size: 11.5px; color: var(--muted);
+  word-break: break-all; font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+.qr-section { border-top: 1px solid var(--line); padding-top: 14px; }
+.qr-section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.qr-section-head h4 { font-size: 15px; }
+.qr-requests { display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow-y: auto; }
+.qr-request {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
+}
+.qr-request.decided { background: #f8fafc; }
+.qr-request-info { display: flex; flex-direction: column; min-width: 0; }
+.qr-request-info strong { font-size: 13.5px; }
+.qr-request-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.qr-status { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); font-size: 12.5px; background: #fff; }
+.qr-actions { justify-content: space-between; }
+
+@media (max-width: 640px) {
+  .qr-body { flex-direction: column; align-items: stretch; }
+  .qr-image { align-self: center; }
+  .qr-image img { width: 200px; height: 200px; }
+  .qr-request { flex-direction: column; align-items: stretch; }
+  .qr-request-actions { justify-content: flex-start; }
+  .qr-actions { flex-direction: column-reverse; }
+  .qr-actions .btn { width: 100%; }
+}

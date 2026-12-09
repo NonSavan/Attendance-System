@@ -6,7 +6,7 @@
  */
 import { api } from '../api.js';
 import { swr, swrAll, readCache, invalidateCache, TTL } from '../cache.js';
-import { esc, toast, loading, emptyState, todayStr, formatDate } from '../ui.js';
+import { esc, toast, loading, emptyState, todayStr, formatDate, modal } from '../ui.js';
 import { printAttendanceReport } from '../report.js';
 import { CONFIG } from '../config.js';
 
@@ -214,6 +214,7 @@ function build(view, ctx, assignments, years, semesters) {
           <div class="sheet-actions">
             <button class="btn btn-ghost" id="markAll">Mark all present</button>
             <button class="btn btn-ghost" id="clearAll">Clear</button>
+            <button class="btn btn-ghost" id="qrBtn" title="Let students check themselves in with a QR code">QR check-in</button>
             <button class="btn btn-primary" id="printBtn" title="Open a printable report; choose Save as PDF">Print / PDF</button>
           </div>
         </div>
@@ -295,6 +296,8 @@ function build(view, ctx, assignments, years, semesters) {
     });
     const printBtn = sheetArea.querySelector('#printBtn');
     if (printBtn) printBtn.addEventListener('click', printPdf);
+    const qrBtn = sheetArea.querySelector('#qrBtn');
+    if (qrBtn) qrBtn.addEventListener('click', openQr);
     const saveBtn = sheetArea.querySelector('#saveBtn');
     if (saveBtn) saveBtn.addEventListener('click', save);
   }
@@ -358,6 +361,229 @@ function build(view, ctx, assignments, years, semesters) {
       students,
       preparedBy: (ctx.user && ctx.user.fullName) || a.lecturerName
     });
+  }
+
+  // ---- QR self check-in ------------------------------------------------
+  let qrTimer = null;
+  let qrPoller = null;
+
+  function stopQrTimers() {
+    if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
+    if (qrPoller) { clearInterval(qrPoller); qrPoller = null; }
+  }
+
+  function formatRemaining(expiresAt) {
+    const ms = new Date(expiresAt).getTime() - Date.now();
+    if (!(ms > 0)) return 'Expired';
+    const total = Math.floor(ms / 1000);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return m + ':' + String(s).padStart(2, '0');
+  }
+
+  function checkinUrl(token) {
+    return CONFIG.PUBLIC_URL + '#/checkin/' + encodeURIComponent(token);
+  }
+
+  function requestListHtml(requests) {
+    if (!requests || !requests.length) {
+      return '<div class="empty-state"><p>No check-in requests yet.</p><small>Students will appear here after they scan.</small></div>';
+    }
+    return requests.map((r) => {
+      const badge = `<span class="badge badge-${esc(String(r.status || '').toLowerCase())}">${esc(r.status)}</span>`;
+      if (r.status === 'Pending') {
+        return `<div class="qr-request" data-request="${esc(r.requestId)}" data-student="${esc(r.studentId)}">
+          <div class="qr-request-info"><strong>${esc(r.studentName)}</strong><span class="muted small">${esc(r.studentCode)}</span></div>
+          <div class="qr-request-actions">
+            <select data-role="status" class="qr-status"><option value="Present">Present</option><option value="Late">Late</option></select>
+            <button type="button" class="btn btn-primary btn-sm" data-act="approve">Approve</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-act="reject">Reject</button>
+          </div>
+        </div>`;
+      }
+      return `<div class="qr-request decided" data-request="${esc(r.requestId)}" data-student="${esc(r.studentId)}">
+        <div class="qr-request-info"><strong>${esc(r.studentName)}</strong><span class="muted small">${esc(r.studentCode)}</span></div>
+        ${badge}
+      </div>`;
+    }).join('');
+  }
+
+  function finishQr() {
+    stopQrTimers();
+    invalidateCache(['getAttendanceSheet', 'getAttendanceHistory', 'getAttendanceReport', 'getDashboard', 'getStudentAttendance']);
+    if (!state.dirty) maybeLoad();
+  }
+
+  async function refreshQrRequests(handle, checkin) {
+    const host = handle.body.querySelector('#qrRequests');
+    if (!host || !host.isConnected) return;
+    try {
+      const data = await api.getCheckinRequests({ checkinSessionId: checkin.checkinSessionId });
+      if (!host.isConnected) return;
+      host.innerHTML = requestListHtml(data.requests);
+      const summary = handle.body.querySelector('#qrSummary');
+      if (summary) {
+        summary.textContent = `${data.summary.pending} pending · ${data.summary.approved} approved · ${data.summary.rejected} rejected`;
+      }
+      const timer = handle.body.querySelector('#qrTimer');
+      if (timer) timer.textContent = formatRemaining(data.checkinSession.expiresAt);
+    } catch (err) {
+      if (!host.isConnected) return;
+      host.innerHTML = `<p class="muted small">${esc(err.message || 'Could not load requests.')}</p>`;
+    }
+  }
+
+  function renderQrModal(handle, checkin, url, qrDataUrl) {
+    handle.body.innerHTML = `
+      <div class="qr-panel">
+        <div class="qr-head">
+          <div>
+            <h4>Scan to check in</h4>
+            <p class="muted small">${esc(checkin.subjectCode ? checkin.subjectCode + ' · ' + checkin.subjectName : checkin.subjectName)}</p>
+            <p class="muted small">${esc(checkin.className)} · ${esc(formatDate(checkin.attendanceDate))} · Session: ${esc(checkin.session)}</p>
+          </div>
+          <span class="pill pill-rate" id="qrTimer">${esc(formatRemaining(checkin.expiresAt))}</span>
+        </div>
+
+        <div class="qr-body">
+          ${qrDataUrl ? `<div class="qr-image"><img src="${qrDataUrl}" alt="Check-in QR code" width="240" height="240" /></div>` : ''}
+          <div class="qr-meta">
+            <p class="qr-code-label">Check-in code</p>
+            <p class="qr-code" id="qrCode">${esc(checkin.code)}</p>
+            <button type="button" class="btn btn-ghost btn-sm" id="qrCopy">Copy link</button>
+            <p class="muted small">Students can scan with their phone camera, or open the app → Check In and enter the code.</p>
+            <p class="qr-link" title="${esc(url)}">${esc(url)}</p>
+          </div>
+        </div>
+
+        <div class="qr-section">
+          <div class="qr-section-head">
+            <h4>Requests</h4>
+            <span class="muted small" id="qrSummary">Loading…</span>
+          </div>
+          <div id="qrRequests" class="qr-requests">${loading('Waiting for students…')}</div>
+        </div>
+
+        <div class="modal-actions qr-actions">
+          <button type="button" class="btn btn-ghost" id="qrEnd">End check-in</button>
+          <button type="button" class="btn btn-primary" id="qrDone">Done</button>
+        </div>
+      </div>`;
+
+    const copy = handle.body.querySelector('#qrCopy');
+    if (copy) copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(url);
+        toast('Check-in link copied.', 'success');
+      } catch (err) {
+        toast('Copy failed — select the link manually.', 'error');
+      }
+    });
+
+    const done = handle.body.querySelector('#qrDone');
+    if (done) done.addEventListener('click', () => { finishQr(); handle.close(); });
+
+    const end = handle.body.querySelector('#qrEnd');
+    if (end) end.addEventListener('click', async () => {
+      if (!window.confirm('End this check-in session? Pending requests will expire.')) return;
+      end.disabled = true;
+      try {
+        await api.closeCheckin({ checkinSessionId: checkin.checkinSessionId });
+        toast('Check-in session ended.', 'info');
+        finishQr();
+        handle.close();
+      } catch (err) {
+        ctx.fail(err);
+        end.disabled = false;
+      }
+    });
+
+    const host = handle.body.querySelector('#qrRequests');
+    if (host) host.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-act]');
+      if (!btn) return;
+      const row = btn.closest('[data-request]');
+      if (!row) return;
+      const requestId = row.getAttribute('data-request');
+      const studentId = row.getAttribute('data-student');
+      const statusSel = row.querySelector('[data-role="status"]');
+      const status = statusSel ? statusSel.value : 'Present';
+      const act = btn.getAttribute('data-act');
+      btn.disabled = true;
+      try {
+        const result = await api.decideCheckin({
+          requestId,
+          decision: act === 'approve' ? 'approve' : 'reject',
+          status
+        });
+        if (result.status === 'Approved') {
+          if (studentId) state.statuses[studentId] = status;
+          renderSheet();
+          toast(`Approved ${status.toLowerCase()} for the student.`, 'success');
+        } else if (result.status === 'Rejected') {
+          toast('Check-in rejected.', 'info');
+        } else {
+          toast(result.message || 'Request already decided.', 'info');
+        }
+        invalidateCache(['getAttendanceSheet', 'getAttendanceHistory', 'getAttendanceReport', 'getDashboard', 'getStudentAttendance']);
+        await refreshQrRequests(handle, checkin);
+      } catch (err) {
+        ctx.fail(err);
+        btn.disabled = false;
+      }
+    });
+
+    refreshQrRequests(handle, checkin);
+
+    qrTimer = setInterval(() => {
+      if (!document.body.contains(handle.overlay)) { stopQrTimers(); return; }
+      if (!location.hash.startsWith('#/attendance')) {
+        stopQrTimers();
+        handle.close();
+        return;
+      }
+      const el = handle.body.querySelector('#qrTimer');
+      if (el) el.textContent = formatRemaining(checkin.expiresAt);
+    }, 1000);
+    qrPoller = setInterval(() => {
+      if (!document.body.contains(handle.overlay)) { stopQrTimers(); return; }
+      if (!location.hash.startsWith('#/attendance')) {
+        stopQrTimers();
+        handle.close();
+        return;
+      }
+      refreshQrRequests(handle, checkin);
+    }, 5000);
+  }
+
+  async function openQr() {
+    if (!state.assignment) return;
+    stopQrTimers();
+    const handle = modal({ title: 'QR check-in', wide: true, body: loading('Starting check-in…') });
+    let checkin;
+    try {
+      checkin = await api.startCheckin({
+        assignmentId: state.assignment.assignmentId,
+        date: state.date,
+        session: state.session
+      });
+    } catch (err) {
+      handle.body.innerHTML = `<div class="empty-state"><p>${esc(err.message || 'Could not start check-in.')}</p></div>`;
+      return;
+    }
+    const url = checkinUrl(checkin.token);
+    let qrDataUrl = '';
+    try {
+      if (typeof window.qrcode === 'function') {
+        const qr = window.qrcode(0, 'M');
+        qr.addData(url);
+        qr.make();
+        qrDataUrl = qr.createDataURL(6, 8);
+      }
+    } catch (err) {
+      qrDataUrl = '';
+    }
+    renderQrModal(handle, checkin, url, qrDataUrl);
   }
 
   async function save() {

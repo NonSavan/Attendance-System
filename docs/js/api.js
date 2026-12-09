@@ -132,6 +132,13 @@ export const api = {
   getStudentAttendance: (p) => call('getStudentAttendance', p),
   getAttendanceAudit: (p) => call('getAttendanceAudit', p),
 
+  startCheckin: (p) => call('startCheckin', p),
+  getCheckinSession: (p) => call('getCheckinSession', p),
+  submitCheckin: (p) => call('submitCheckin', p),
+  getCheckinRequests: (p) => call('getCheckinRequests', p),
+  decideCheckin: (p) => call('decideCheckin', p),
+  closeCheckin: (p) => call('closeCheckin', p),
+
   adminList: (entity, filters) => call('adminList', { entity, filters }),
   adminGet: (entity, id) => call('adminGet', { entity, id }),
   adminSave: (entity, id, record) => call('adminSave', { entity, id, record }),

@@ -58,6 +58,14 @@ var ROUTES = {
   getStudentAttendance: { roles: [], handler: function (s, p) { return getStudentAttendance(s, p); } },
   getAttendanceAudit: { roles: ['Admin'], handler: function (s, p) { return getAttendanceAudit(p); } },
 
+  // Self check-in (QR / short code) + lecturer approval
+  startCheckin: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return startCheckin(s, p); } },
+  getCheckinSession: { roles: ['Student'], handler: function (s, p) { return getCheckinSession(s, p); } },
+  submitCheckin: { roles: ['Student'], handler: function (s, p) { return submitCheckin(s, p); } },
+  getCheckinRequests: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return getCheckinRequests(s, p); } },
+  decideCheckin: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return decideCheckin(s, p); } },
+  closeCheckin: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return closeCheckin(s, p); } },
+
   // Dashboard
   getDashboard: { roles: [], handler: function (s, p) { return getDashboard(s, p); } },
 

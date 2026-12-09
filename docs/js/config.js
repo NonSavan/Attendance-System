@@ -24,6 +24,20 @@ function useLocalMock() {
   }
 }
 
+/**
+ * Absolute base URL of the deployed app (without hash/query). Used to build
+ * the QR link a student scans, so it must work on pages.dev, a custom domain
+ * and localhost alike.
+ */
+function publicBaseUrl() {
+  try {
+    const base = window.location.origin + window.location.pathname.replace(/index\.html$/, '');
+    return base.endsWith('/') ? base : base + '/';
+  } catch (e) {
+    return '';
+  }
+}
+
 export const CONFIG = {
   APP_NAME: 'University Attendance Management System',
   APP_SHORT: 'NPIC',
@@ -31,6 +45,7 @@ export const CONFIG = {
   UNIVERSITY_FULL_NAME: 'National Polytechnic Institute of Cambodia',
   FACULTY_NAME: 'Computer Science',
   API_URL: useLocalMock() ? '/exec' : PROD_API_URL,
+  PUBLIC_URL: publicBaseUrl(),
   STORAGE_KEY: 'uams.session.v1',
   REQUEST_TIMEOUT_MS: 30000
 };

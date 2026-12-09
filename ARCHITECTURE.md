@@ -18,7 +18,8 @@
 │  Code.gs        doGet/doPost ─► parseRequest ─► ROUTES ─► handler      │
 │  Auth.gs        login / sessions / requireSession / requireRole        │
 │  Data.gs        reference lists + scoping                              │
-│  Attendance.gs  sheet, bulk save, corrections, history                 │
+│  Attendance.gs  sheet, bulk save, corrections, history
+  Checkin.gs     QR/code sessions + lecturer approval                 │
 │  Reports.gs     percentages + student view                             │
 │  Dashboard.gs   aggregation                                            │
 │  Admin.gs       metadata-driven CRUD + users                           │
@@ -35,6 +36,10 @@
 │  AttendanceAuditLog · Sessions(internal)                               │
 └───────────────────────────────────────────────────────────────────────┘
 ```
+
+Self check-in adds two sheets: `CheckinSessions` (short-lived lecturer sessions with
+a random token + 6-character code) and `CheckinRequests` (one student request per
+session, approved or rejected by the assignment owner).
 
 **Why this stack works**
 
@@ -226,6 +231,35 @@ have two records for the same session and duplicate submissions are impossible.
 
 ---
 
+### CheckinSessions
+| Column | Type | Notes |
+|---|---|---|
+| CheckinSessionID | text | PK, e.g. `CHK-...` |
+| AssignmentID / MajorID / YearID / SemesterID / ClassID / SubjectID / LecturerID | text | denormalised FKs |
+| AttendanceDate | date | `YYYY-MM-DD` |
+| Session | text | e.g. `Regular` |
+| Token | text | 256-bit random token encoded in the QR URL |
+| Code | text | short manual fallback code, unique among open sessions |
+| Status | text | `Open` / `Closed` / `Expired` |
+| ExpiresAt | ISO | default 15 minutes after creation |
+| CreatedBy / CreatedAt / ClosedAt | text/ISO | audit fields |
+
+### CheckinRequests
+| Column | Type | Notes |
+|---|---|---|
+| RequestID | text | PK, e.g. `REQ-...` |
+| CheckinSessionID | text | FK → CheckinSessions |
+| AssignmentID / StudentID | text | FK → SubjectAssignments / Students |
+| Status | text | `Pending` / `Approved` / `Rejected` / `Expired` |
+| RequestedAt / DecidedAt | ISO | |
+| DecidedBy | text | UserID of the approving lecturer |
+| AttendanceID | text | created/linked Attendance row after approval |
+| Note | text | student note or decision reason |
+
+Approval writes through the same locked attendance writer as manual marking
+(`applyAttendanceRecords`), so the uniqueness rule still holds and an existing
+record is linked instead of duplicated.
+
 ## 4. Relationships
 
 ```
@@ -360,6 +394,12 @@ protected action. The frontend only hides UI; it is never trusted.
 | `getAttendanceReport` | any (scoped) | filters | per-subject aggregates |
 | `getStudentAttendance` | any (scoped) | `studentId?` | student summary |
 | `getAttendanceAudit` | Admin | `attendanceId?` | audit log |
+| `startCheckin` | Admin, Lecturer | `assignmentId,date,session,ttlMinutes?,force?` | open/resumed session with token + code |
+| `getCheckinSession` | Student | `token` or `code` | session detail + own request status |
+| `submitCheckin` | Student | `token` or `code`, `note?` | `Pending` / `Approved` / `AlreadyRecorded` |
+| `getCheckinRequests` | Admin, Lecturer | `checkinSessionId` | session + requests + summary |
+| `decideCheckin` | Admin, Lecturer | `requestId,decision,status?` | approved (with attendance) or rejected |
+| `closeCheckin` | Admin, Lecturer | `checkinSessionId` | closed session + expired pending count |
 | `getDashboard` | any (scoped) | — | counts, today, by-subject, recent |
 | `adminList` | Admin | `entity,filters?` | rows |
 | `adminGet` | Admin | `entity,id` | row |
@@ -382,6 +422,10 @@ protected action. The frontend only hides UI; it is never trusted.
 - `ui.js` — presentation helpers (escaping, toasts, modals, CSV).
 - `app.js` — shell + hash router; decides which views a role can open.
 - `views/*` — one file per screen. Adding a screen = add a file + a route entry.
+- `views/checkin.js` — student self check-in (`#/checkin/<token>` or manual code);
+  `views/attendance.js` hosts the lecturer QR modal and approval poller.
+- `vendor/qrcode-generator.js` — vendored MIT QR encoder (no CDN, no token leaves
+  the browser).
 
 There is **no major-specific logic in the frontend**. Majors, subjects, classes
 and lecturers all come from the API, so the admin can add Cybersecurity or any

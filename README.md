@@ -5,7 +5,7 @@ A serverless attendance platform for a university department, built for the
 ( Cybersecurity, Computer Science, IT, … ) later **without changing code**.
 
 - **Frontend:** HTML5 + CSS3 + vanilla ES-module JavaScript SPA (no build step)
-- **Frontend hosting:** GitHub Pages (custom domain via Cloudflare)
+- **Frontend hosting:** Cloudflare Pages (GitHub Pages also works)
 - **Backend:** Google Apps Script Web App (single JSON API)
 - **Database:** Google Sheets (private, never public)
 - **Transport:** HTTPS `fetch` from the browser to the Web App
@@ -20,6 +20,7 @@ A serverless attendance platform for a university department, built for the
 - Cascading attendance flow: Major → Academic Year → Semester → Class → Subject → Date
 - Attendance statuses: **Present, Absent, Late, Excused**
 - Duplicate-proof saving (one record per student + subject + class + date + session)
+- **QR self check-in:** lecturer opens a 15-minute session, students scan/enter a code, lecturer approves Present/Late
 - Corrections keep a full **audit log**
 - Metadata-driven admin console (add majors, subjects, classes, lecturers, users…)
 - Dashboard with counts, today's summary, attendance % by subject and recent records
@@ -72,6 +73,12 @@ attendance/
 
 ---
 
+### Self check-in files
+
+- `apps-script/Checkin.gs` — start/get/submit/approve/reject/close check-in sessions.
+- `docs/js/views/checkin.js` — student scan/code entry screen and approval waiting state.
+- `docs/js/vendor/qrcode-generator.js` — offline MIT QR encoder used by the lecturer modal.
+
 ## Running locally
 
 There are two ways to preview the UI on `localhost`:
@@ -112,6 +119,9 @@ The mock is opt-in via `?api=local` (localhost only). Data is persisted to
 | Student | `student2` | `Student@123` |
 
 > Change these immediately after deployment (Admin → Users, or My Profile).
+> QR check-in requires each student to have a login. Only `student1` and
+> `student2` are seeded; create accounts for the rest under Admin → Users.
+>
 > Passwords are stored only as **PBKDF2-HMAC-SHA256** hashes.
 
 ---
@@ -121,8 +131,9 @@ The mock is opt-in via `?api=local` (localhost only). Data is persisted to
 1. **Backend:** follow `DEPLOYMENT.md` → create Sheet + Apps Script project →
    paste `apps-script/*` → run `setupDatabase()` → deploy as Web App.
 2. **Frontend:** set `docs/js/config.js` → `API_URL` to your deployment URL.
-3. **Host:** push to GitHub, enable Pages on `/docs`, optionally attach a
-   Cloudflare domain.
+3. **Host:** connect the GitHub repo to **Cloudflare Pages** (framework `None`,
+   build command empty, output directory `docs`), or enable GitHub Pages on
+   `/docs`.
 
 Full instructions: **[DEPLOYMENT.md](DEPLOYMENT.md)**.
 Design & security details: **[ARCHITECTURE.md](ARCHITECTURE.md)**.

@@ -13,6 +13,7 @@ import * as attendanceView from './views/attendance.js';
 import * as historyView from './views/history.js';
 import * as adminView from './views/admin.js';
 import * as myAttendanceView from './views/myAttendance.js';
+import * as checkinView from './views/checkin.js';
 import * as profileView from './views/profile.js';
 
 const ROUTES = {
@@ -21,6 +22,7 @@ const ROUTES = {
   history: { title: 'History & Reports', icon: 'list', roles: ['Admin', 'Lecturer'], render: historyView.render },
   admin: { title: 'Administration', icon: 'settings', roles: ['Admin'], render: adminView.render },
   'my-attendance': { title: 'My Attendance', icon: 'user', roles: ['Student'], render: myAttendanceView.render },
+  checkin: { title: 'Check In', icon: 'check', roles: ['Student'], render: checkinView.render },
   profile: { title: 'My Profile', icon: 'lock', roles: ['Admin', 'Lecturer', 'Student'], render: profileView.render }
 };
 
@@ -44,9 +46,16 @@ function navItemsForRole(role) {
   return Object.keys(ROUTES).filter((key) => ROUTES[key].roles.includes(role));
 }
 
-function getRouteFromHash() {
+function parseHash() {
   const raw = (location.hash || '').replace(/^#\/?/, '').split('?')[0];
-  return raw || defaultRoute();
+  if (!raw) return { route: defaultRoute(), param: '' };
+  const slash = raw.indexOf('/');
+  if (slash === -1) return { route: raw, param: '' };
+  return { route: raw.slice(0, slash), param: raw.slice(slash + 1) };
+}
+
+function getRouteFromHash() {
+  return parseHash().route;
 }
 
 export function navigate(route) {
@@ -204,7 +213,9 @@ async function renderRoute() {
 
   const user = getUser();
   const role = user.role;
-  let route = getRouteFromHash();
+  const parsed = parseHash();
+  const param = parsed.param;
+  let route = parsed.route;
   let def = ROUTES[route];
 
   if (!def || !def.roles.includes(role)) {
@@ -231,6 +242,7 @@ async function renderRoute() {
   const ctx = {
     user,
     role,
+    param,
     navigate,
     logout: doLogout,
     fail: (err) => {

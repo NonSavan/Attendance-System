@@ -132,7 +132,7 @@ const sandbox = {
 };
 
 /* Load and evaluate the real backend .gs files in one shared scope. */
-const FILES = ['Config', 'Utils', 'Auth', 'Data', 'Attendance', 'Reports', 'Dashboard', 'Admin', 'Setup', 'Code'];
+const FILES = ['Config', 'Utils', 'Auth', 'Data', 'Attendance', 'Checkin', 'Reports', 'Dashboard', 'Admin', 'Setup', 'Code'];
 const source = FILES
   .map((name) => fs.readFileSync(path.join(CODE_DIR, name + '.gs'), 'utf8'))
   .join('\n;\n');

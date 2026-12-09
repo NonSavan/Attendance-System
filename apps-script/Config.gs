@@ -25,7 +25,12 @@ var CONFIG = {
   PASSWORD_ITERATIONS: 1000,
   MAX_LOGIN_ATTEMPTS: 5,
   LOGIN_LOCK_MINUTES: 10,
-  MIN_PASSWORD_LENGTH: 6
+  MIN_PASSWORD_LENGTH: 6,
+
+  // Self check-in: lecturer opens a short-lived session, students scan a QR
+  // (or enter the short code) and the lecturer approves each request.
+  CHECKIN_TTL_MINUTES: 15,
+  CHECKIN_CODE_LENGTH: 6
 };
 
 // Canonical attendance statuses.
@@ -48,6 +53,10 @@ var SHEETS = {
   Users: ['UserID', 'Username', 'PasswordHash', 'PasswordSalt', 'Role', 'LinkedID', 'FullName', 'Email', 'Active', 'CreatedAt', 'LastLogin'],
   Attendance: ['AttendanceID', 'MajorID', 'YearID', 'SemesterID', 'ClassID', 'SubjectID', 'LecturerID', 'AssignmentID', 'StudentID', 'AttendanceDate', 'Session', 'Status', 'Notes', 'RecordedBy', 'CreatedAt', 'UpdatedAt'],
   AttendanceAuditLog: ['LogID', 'AttendanceID', 'Action', 'OldStatus', 'NewStatus', 'OldNotes', 'NewNotes', 'ChangedBy', 'ChangedAt', 'Reason'],
+  // Self check-in sessions started by a lecturer, and the student requests
+  // they approve or reject.
+  CheckinSessions: ['CheckinSessionID', 'AssignmentID', 'MajorID', 'YearID', 'SemesterID', 'ClassID', 'SubjectID', 'LecturerID', 'AttendanceDate', 'Session', 'Token', 'Code', 'Status', 'ExpiresAt', 'CreatedBy', 'CreatedAt', 'ClosedAt'],
+  CheckinRequests: ['RequestID', 'CheckinSessionID', 'AssignmentID', 'StudentID', 'Status', 'RequestedAt', 'DecidedBy', 'DecidedAt', 'AttendanceID', 'Note'],
   // Internal, not part of the public data model. Used for auth sessions.
   Sessions: ['SessionID', 'UserID', 'Role', 'CreatedAt', 'ExpiresAt', 'LastSeen', 'UserAgent']
 };

@@ -36,7 +36,12 @@ var CONFIG = {
   PASSWORD_ITERATIONS: 1000,
   MAX_LOGIN_ATTEMPTS: 5,
   LOGIN_LOCK_MINUTES: 10,
-  MIN_PASSWORD_LENGTH: 6
+  MIN_PASSWORD_LENGTH: 6,
+
+  // Self check-in: lecturer opens a short-lived session, students scan a QR
+  // (or enter the short code) and the lecturer approves each request.
+  CHECKIN_TTL_MINUTES: 15,
+  CHECKIN_CODE_LENGTH: 6
 };
 
 // Canonical attendance statuses.
@@ -59,6 +64,10 @@ var SHEETS = {
   Users: ['UserID', 'Username', 'PasswordHash', 'PasswordSalt', 'Role', 'LinkedID', 'FullName', 'Email', 'Active', 'CreatedAt', 'LastLogin'],
   Attendance: ['AttendanceID', 'MajorID', 'YearID', 'SemesterID', 'ClassID', 'SubjectID', 'LecturerID', 'AssignmentID', 'StudentID', 'AttendanceDate', 'Session', 'Status', 'Notes', 'RecordedBy', 'CreatedAt', 'UpdatedAt'],
   AttendanceAuditLog: ['LogID', 'AttendanceID', 'Action', 'OldStatus', 'NewStatus', 'OldNotes', 'NewNotes', 'ChangedBy', 'ChangedAt', 'Reason'],
+  // Self check-in sessions started by a lecturer, and the student requests
+  // they approve or reject.
+  CheckinSessions: ['CheckinSessionID', 'AssignmentID', 'MajorID', 'YearID', 'SemesterID', 'ClassID', 'SubjectID', 'LecturerID', 'AttendanceDate', 'Session', 'Token', 'Code', 'Status', 'ExpiresAt', 'CreatedBy', 'CreatedAt', 'ClosedAt'],
+  CheckinRequests: ['RequestID', 'CheckinSessionID', 'AssignmentID', 'StudentID', 'Status', 'RequestedAt', 'DecidedBy', 'DecidedAt', 'AttendanceID', 'Note'],
   // Internal, not part of the public data model. Used for auth sessions.
   Sessions: ['SessionID', 'UserID', 'Role', 'CreatedAt', 'ExpiresAt', 'LastSeen', 'UserAgent']
 };
@@ -1001,70 +1010,84 @@ function saveAttendance(session, payload) {
   });
   var deduped = Object.keys(byStudent).map(function (id) { return byStudent[id]; });
 
-  return withLock(function () {
-    var existing = readTable('Attendance');
-    var existingMap = {};
-    existing.forEach(function (r) {
-      existingMap[attendanceKey(r.StudentID, r.SubjectID, r.ClassID, r.AttendanceDate, r.Session)] = r;
-    });
-
-    var newRows = [];
-    var auditRows = [];
-    var now = nowIso();
-    var counts = { created: 0, updated: 0, unchanged: 0 };
-
-    deduped.forEach(function (rec) {
-      var key = attendanceKey(rec.studentId, assignment.SubjectID, assignment.ClassID, date, sessionName);
-      var prev = existingMap[key];
-      var notes = clean(rec.notes);
-      if (!prev) {
-        var row = {
-          AttendanceID: newId('ATT'),
-          MajorID: assignment.MajorID,
-          YearID: assignment.YearID,
-          SemesterID: assignment.SemesterID,
-          ClassID: assignment.ClassID,
-          SubjectID: assignment.SubjectID,
-          LecturerID: assignment.LecturerID,
-          AssignmentID: assignment.AssignmentID,
-          StudentID: rec.studentId,
-          AttendanceDate: date,
-          Session: sessionName,
-          Status: rec.status,
-          Notes: notes,
-          RecordedBy: session.userId,
-          CreatedAt: now,
-          UpdatedAt: now
-        };
-        newRows.push(row);
-        existingMap[key] = row;
-        counts.created++;
-        auditRows.push(auditRow(row.AttendanceID, 'CREATE', '', rec.status, '', notes, session.userId, '', now));
-      } else {
-        if (prev.Status !== rec.status || clean(prev.Notes) !== notes) {
-          auditRows.push(auditRow(prev.AttendanceID, 'UPDATE', prev.Status, rec.status, prev.Notes, notes, session.userId, clean(rec.reason), now));
-          updateObjectById('Attendance', 'AttendanceID', prev.AttendanceID, {
-            Status: rec.status, Notes: notes, UpdatedAt: now, RecordedBy: session.userId
-          });
-          counts.updated++;
-        } else {
-          counts.unchanged++;
-        }
-      }
-    });
-
-    if (newRows.length) appendObjects('Attendance', newRows);
-    if (auditRows.length) appendObjects('AttendanceAuditLog', auditRows);
-
-    return {
-      date: date,
-      session: sessionName,
-      saved: deduped.length,
-      created: counts.created,
-      updated: counts.updated,
-      unchanged: counts.unchanged
-    };
+  var result = withLock(function () {
+    return applyAttendanceRecords(session, assignment, date, sessionName, deduped);
   });
+
+  return {
+    date: date,
+    session: sessionName,
+    saved: deduped.length,
+    created: result.counts.created,
+    updated: result.counts.updated,
+    unchanged: result.counts.unchanged
+  };
+}
+
+/**
+ * Write attendance rows for one assignment/date/session.
+ * The caller MUST already hold the script lock.
+ * Returns { counts, ids } where ids maps studentId -> AttendanceID.
+ */
+function applyAttendanceRecords(session, assignment, date, sessionName, records) {
+  var existing = readTable('Attendance');
+  var existingMap = {};
+  existing.forEach(function (r) {
+    existingMap[attendanceKey(r.StudentID, r.SubjectID, r.ClassID, r.AttendanceDate, r.Session)] = r;
+  });
+
+  var newRows = [];
+  var auditRows = [];
+  var now = nowIso();
+  var counts = { created: 0, updated: 0, unchanged: 0 };
+  var ids = {};
+
+  records.forEach(function (rec) {
+    var key = attendanceKey(rec.studentId, assignment.SubjectID, assignment.ClassID, date, sessionName);
+    var prev = existingMap[key];
+    var notes = clean(rec.notes);
+    if (!prev) {
+      var row = {
+        AttendanceID: newId('ATT'),
+        MajorID: assignment.MajorID,
+        YearID: assignment.YearID,
+        SemesterID: assignment.SemesterID,
+        ClassID: assignment.ClassID,
+        SubjectID: assignment.SubjectID,
+        LecturerID: assignment.LecturerID,
+        AssignmentID: assignment.AssignmentID,
+        StudentID: rec.studentId,
+        AttendanceDate: date,
+        Session: sessionName,
+        Status: rec.status,
+        Notes: notes,
+        RecordedBy: session.userId,
+        CreatedAt: now,
+        UpdatedAt: now
+      };
+      newRows.push(row);
+      existingMap[key] = row;
+      ids[String(rec.studentId)] = row.AttendanceID;
+      counts.created++;
+      auditRows.push(auditRow(row.AttendanceID, 'CREATE', '', rec.status, '', notes, session.userId, '', now));
+    } else {
+      ids[String(rec.studentId)] = prev.AttendanceID;
+      if (prev.Status !== rec.status || clean(prev.Notes) !== notes) {
+        auditRows.push(auditRow(prev.AttendanceID, 'UPDATE', prev.Status, rec.status, prev.Notes, notes, session.userId, clean(rec.reason), now));
+        updateObjectById('Attendance', 'AttendanceID', prev.AttendanceID, {
+          Status: rec.status, Notes: notes, UpdatedAt: now, RecordedBy: session.userId
+        });
+        counts.updated++;
+      } else {
+        counts.unchanged++;
+      }
+    }
+  });
+
+  if (newRows.length) appendObjects('Attendance', newRows);
+  if (auditRows.length) appendObjects('AttendanceAuditLog', auditRows);
+
+  return { counts: counts, ids: ids };
 }
 
 function auditRow(attendanceId, action, oldStatus, newStatus, oldNotes, newNotes, userId, reason, when) {
@@ -1185,6 +1208,501 @@ function getAttendanceAudit(payload) {
   }
   logs.sort(function (a, b) { return String(b.ChangedAt).localeCompare(String(a.ChangedAt)); });
   return logs;
+}
+
+// ==========================================================================
+// FILE: Checkin.gs
+// ==========================================================================
+/**
+ * Checkin.gs
+ * QR / short-code self check-in sessions and lecturer approval.
+ *
+ * Flow:
+ *  1. A lecturer starts a short-lived session for an assignment/date/session.
+ *  2. Students scan the QR (or enter the code) and submit a Pending request.
+ *  3. The lecturer approves (Present/Late) or rejects each request.
+ *
+ * Every request is scoped to the assignment owner and every approval reuses the
+ * same locked attendance writer as manual marking, so duplicates are impossible.
+ */
+
+function checkinExpired(expiresAt) {
+  var t = new Date(expiresAt).getTime();
+  return !t || t <= new Date().getTime();
+}
+
+function lazyExpireCheckin(row) {
+  if (row && row.Status === 'Open' && checkinExpired(row.ExpiresAt)) {
+    var now = nowIso();
+    updateObjectById('CheckinSessions', 'CheckinSessionID', row.CheckinSessionID, {
+      Status: 'Expired', ClosedAt: now
+    });
+    row.Status = 'Expired';
+    row.ClosedAt = now;
+  }
+  return row;
+}
+
+function checkinSessionView(row, includeSecret) {
+  var assignment = findById('SubjectAssignments', 'AssignmentID', row.AssignmentID) || { AssignmentID: '' };
+  var enriched = enrichAssignment(assignment);
+  var out = {
+    checkinSessionId: row.CheckinSessionID,
+    assignmentId: row.AssignmentID,
+    attendanceDate: toDateStr(row.AttendanceDate),
+    session: clean(row.Session) || 'Regular',
+    status: row.Status,
+    expiresAt: row.ExpiresAt,
+    createdAt: row.CreatedAt,
+    closedAt: row.ClosedAt || '',
+    majorId: row.MajorID,
+    classId: row.ClassID,
+    subjectId: row.SubjectID,
+    lecturerId: row.LecturerID,
+    className: enriched.className || '',
+    subjectCode: enriched.subjectCode || '',
+    subjectName: enriched.subjectName || '',
+    lecturerName: enriched.lecturerName || ''
+  };
+  if (includeSecret) {
+    out.token = row.Token;
+    out.code = row.Code;
+  }
+  return out;
+}
+
+function uniqueCheckinCode(rows) {
+  var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  var used = {};
+  rows.forEach(function (r) {
+    if (r.Status === 'Open' && r.Code) used[String(r.Code).toUpperCase()] = true;
+  });
+  for (var attempt = 0; attempt < 50; attempt++) {
+    var code = '';
+    for (var i = 0; i < CONFIG.CHECKIN_CODE_LENGTH; i++) {
+      code += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    if (!used[code]) return code;
+  }
+  return String(new Date().getTime()).slice(-CONFIG.CHECKIN_CODE_LENGTH);
+}
+
+function findCheckinByToken(token) {
+  if (!token) return null;
+  var rows = readTable('CheckinSessions');
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].Token) === String(token)) return rows[i];
+  }
+  return null;
+}
+
+function findCheckinByCode(code) {
+  if (!code) return null;
+  var wanted = String(code).toUpperCase();
+  var matches = readTable('CheckinSessions').filter(function (r) {
+    return String(r.Code || '').toUpperCase() === wanted;
+  });
+  if (!matches.length) return null;
+  matches.sort(function (a, b) { return String(b.CreatedAt).localeCompare(String(a.CreatedAt)); });
+  return matches[0];
+}
+
+function resolveCheckinSession(payload) {
+  payload = payload || {};
+  var token = clean(payload.token);
+  var code = clean(payload.code).toUpperCase();
+  var row = token ? findCheckinByToken(token) : null;
+  if (!row && code) row = findCheckinByCode(code);
+  if (!row) throwErr('CHECKIN_NOT_FOUND', 'Check-in session not found.');
+  return lazyExpireCheckin(row);
+}
+
+function findCheckinStudent(session) {
+  var student = findById('Students', 'StudentID', session.linkedId);
+  if (!student || !isActive(student)) {
+    throwErr('FORBIDDEN', 'Your student record is not available.');
+  }
+  return student;
+}
+
+function assertStudentInAssignment(student, assignment) {
+  if (String(student.ClassID) !== String(assignment.ClassID)) {
+    throwErr('NOT_IN_CLASS', 'You are not enrolled in this class.');
+  }
+}
+
+function findAttendanceForCheckin(assignment, studentId, date, sessionName) {
+  var wanted = attendanceKey(studentId, assignment.SubjectID, assignment.ClassID, date, sessionName);
+  var records = readTable('Attendance');
+  for (var i = 0; i < records.length; i++) {
+    var r = records[i];
+    if (attendanceKey(r.StudentID, r.SubjectID, r.ClassID, r.AttendanceDate, r.Session) === wanted) return r;
+  }
+  return null;
+}
+
+function latestCheckinRequest(checkinSessionId, studentId) {
+  var rows = readTable('CheckinRequests').filter(function (r) {
+    return String(r.CheckinSessionID) === String(checkinSessionId) &&
+      String(r.StudentID) === String(studentId);
+  });
+  if (!rows.length) return null;
+  rows.sort(function (a, b) { return String(b.RequestedAt).localeCompare(String(a.RequestedAt)); });
+  return rows[0];
+}
+
+function checkinRequestView(r) {
+  return {
+    requestId: r.RequestID,
+    status: r.Status,
+    requestedAt: r.RequestedAt,
+    decidedAt: r.DecidedAt || '',
+    attendanceId: r.AttendanceID || '',
+    note: r.Note || ''
+  };
+}
+
+/**
+ * Lecturer: open (or resume) a check-in session for an assignment/date/session.
+ */
+function startCheckin(session, payload) {
+  payload = payload || {};
+  var assignment = getAssignment(payload.assignmentId);
+  assertAssignmentAccess(session, assignment);
+
+  var date = toDateStr(payload.date) || todayStr();
+  var sessionName = clean(payload.session) || 'Regular';
+  var ttl = parseInt(payload.ttlMinutes, 10);
+  if (!(ttl > 0)) ttl = CONFIG.CHECKIN_TTL_MINUTES;
+
+  return withLock(function () {
+    var rows = readTable('CheckinSessions');
+    var existing = null;
+    var stale = [];
+    rows.forEach(function (r) {
+      if (r.Status !== 'Open') return;
+      if (String(r.AssignmentID) !== String(assignment.AssignmentID)) return;
+      if (toDateStr(r.AttendanceDate) !== date) return;
+      if ((clean(r.Session) || 'Regular') !== sessionName) return;
+      if (checkinExpired(r.ExpiresAt)) stale.push(r);
+      else if (!existing) existing = r;
+    });
+
+    var now = nowIso();
+    stale.forEach(function (r) {
+      updateObjectById('CheckinSessions', 'CheckinSessionID', r.CheckinSessionID, {
+        Status: 'Expired', ClosedAt: now
+      });
+    });
+
+    if (existing && !payload.force) {
+      var resumed = checkinSessionView(existing, true);
+      resumed.resumed = true;
+      return resumed;
+    }
+    if (existing && payload.force) {
+      updateObjectById('CheckinSessions', 'CheckinSessionID', existing.CheckinSessionID, {
+        Status: 'Closed', ClosedAt: now
+      });
+    }
+
+    var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+    var code = uniqueCheckinCode(rows);
+    var expiresAt = new Date(Date.now() + ttl * 60000).toISOString();
+    var row = {
+      CheckinSessionID: newId('CHK'),
+      AssignmentID: assignment.AssignmentID,
+      MajorID: assignment.MajorID,
+      YearID: assignment.YearID,
+      SemesterID: assignment.SemesterID,
+      ClassID: assignment.ClassID,
+      SubjectID: assignment.SubjectID,
+      LecturerID: assignment.LecturerID,
+      AttendanceDate: date,
+      Session: sessionName,
+      Token: token,
+      Code: code,
+      Status: 'Open',
+      ExpiresAt: expiresAt,
+      CreatedBy: session.userId,
+      CreatedAt: nowIso(),
+      ClosedAt: ''
+    };
+    appendObject('CheckinSessions', row);
+
+    var out = checkinSessionView(row, true);
+    out.resumed = false;
+    return out;
+  });
+}
+
+/**
+ * Student: inspect a session before confirming (also used after submitting).
+ */
+function getCheckinSession(session, payload) {
+  requireRole(session, ['Student']);
+  var row = resolveCheckinSession(payload);
+  if (row.Status !== 'Open') {
+    throwErr('CHECKIN_CLOSED', 'This check-in session is closed or has expired.');
+  }
+
+  var assignment = getAssignment(row.AssignmentID);
+  var student = findCheckinStudent(session);
+  assertStudentInAssignment(student, assignment);
+
+  var request = latestCheckinRequest(row.CheckinSessionID, student.StudentID);
+  var recorded = findAttendanceForCheckin(assignment, student.StudentID, row.AttendanceDate, row.Session);
+
+  return {
+    checkinSession: checkinSessionView(row, false),
+    student: {
+      studentId: student.StudentID,
+      studentCode: student.StudentCode,
+      fullName: student.FullName
+    },
+    request: request ? checkinRequestView(request) : null,
+    alreadyRecorded: !!recorded
+  };
+}
+
+/**
+ * Student: submit a Pending check-in request (idempotent).
+ */
+function submitCheckin(session, payload) {
+  requireRole(session, ['Student']);
+  var row = resolveCheckinSession(payload);
+  if (row.Status !== 'Open') {
+    throwErr('CHECKIN_CLOSED', 'This check-in session is closed or has expired.');
+  }
+
+  var assignment = getAssignment(row.AssignmentID);
+  var student = findCheckinStudent(session);
+  assertStudentInAssignment(student, assignment);
+
+  return withLock(function () {
+    var latest = latestCheckinRequest(row.CheckinSessionID, student.StudentID);
+    if (latest && latest.Status === 'Approved') {
+      return { status: 'Approved', requestId: latest.RequestID, attendanceId: latest.AttendanceID || '' };
+    }
+    if (latest && latest.Status === 'Pending') {
+      return { status: 'Pending', requestId: latest.RequestID, requestedAt: latest.RequestedAt };
+    }
+    if (latest && latest.Status === 'Rejected') {
+      throwErr('CHECKIN_REJECTED', 'Your check-in was rejected by the lecturer.');
+    }
+
+    var recorded = findAttendanceForCheckin(assignment, student.StudentID, row.AttendanceDate, row.Session);
+    if (recorded) {
+      var linked = {
+        RequestID: newId('REQ'),
+        CheckinSessionID: row.CheckinSessionID,
+        AssignmentID: assignment.AssignmentID,
+        StudentID: student.StudentID,
+        Status: 'Approved',
+        RequestedAt: nowIso(),
+        DecidedBy: '',
+        DecidedAt: nowIso(),
+        AttendanceID: recorded.AttendanceID,
+        Note: 'Already recorded'
+      };
+      appendObject('CheckinRequests', linked);
+      return { status: 'AlreadyRecorded', requestId: linked.RequestID, attendanceId: recorded.AttendanceID };
+    }
+
+    var req = {
+      RequestID: newId('REQ'),
+      CheckinSessionID: row.CheckinSessionID,
+      AssignmentID: assignment.AssignmentID,
+      StudentID: student.StudentID,
+      Status: 'Pending',
+      RequestedAt: nowIso(),
+      DecidedBy: '',
+      DecidedAt: '',
+      AttendanceID: '',
+      Note: clean(payload.note)
+    };
+    appendObject('CheckinRequests', req);
+    return { status: 'Pending', requestId: req.RequestID, requestedAt: req.RequestedAt };
+  });
+}
+
+/**
+ * Lecturer/Admin: poll the session for pending and decided requests.
+ */
+function getCheckinRequests(session, payload) {
+  payload = payload || {};
+  var row = findById('CheckinSessions', 'CheckinSessionID', payload.checkinSessionId);
+  if (!row) throwErr('NOT_FOUND', 'Check-in session not found.');
+  var assignment = getAssignment(row.AssignmentID);
+  assertAssignmentAccess(session, assignment);
+  row = lazyExpireCheckin(row);
+
+  var students = readTable('Students');
+  var studentMap = {};
+  students.forEach(function (s) { studentMap[String(s.StudentID)] = s; });
+
+  var summary = { pending: 0, approved: 0, rejected: 0, expired: 0 };
+  var requests = readTable('CheckinRequests').filter(function (r) {
+    return String(r.CheckinSessionID) === String(row.CheckinSessionID);
+  }).map(function (r) {
+    var st = studentMap[String(r.StudentID)] || {};
+    var key = String(r.Status || '').toLowerCase();
+    if (summary[key] !== undefined) summary[key]++;
+    return {
+      requestId: r.RequestID,
+      status: r.Status,
+      requestedAt: r.RequestedAt,
+      decidedAt: r.DecidedAt || '',
+      attendanceId: r.AttendanceID || '',
+      note: r.Note || '',
+      studentId: r.StudentID,
+      studentCode: st.StudentCode || '',
+      studentName: st.FullName || ''
+    };
+  });
+
+  requests.sort(function (a, b) {
+    var ap = a.status === 'Pending' ? 0 : 1;
+    var bp = b.status === 'Pending' ? 0 : 1;
+    if (ap !== bp) return ap - bp;
+    return String(a.requestedAt).localeCompare(String(b.requestedAt));
+  });
+
+  return {
+    checkinSession: checkinSessionView(row, true),
+    requests: requests,
+    summary: summary
+  };
+}
+
+/**
+ * Lecturer/Admin: approve (Present/Late) or reject a pending request.
+ */
+function decideCheckin(session, payload) {
+  payload = payload || {};
+  var request = findById('CheckinRequests', 'RequestID', payload.requestId);
+  if (!request) throwErr('NOT_FOUND', 'Check-in request not found.');
+
+  var checkin = findById('CheckinSessions', 'CheckinSessionID', request.CheckinSessionID);
+  if (!checkin) throwErr('NOT_FOUND', 'Check-in session not found.');
+  var assignment = getAssignment(checkin.AssignmentID);
+  assertAssignmentAccess(session, assignment);
+
+  var decision = clean(payload.decision).toLowerCase();
+  if (decision !== 'approve' && decision !== 'reject') {
+    throwErr('VALIDATION', 'Decision must be approve or reject.');
+  }
+
+  var approvedStatus = clean(payload.status) || 'Present';
+  if (decision === 'approve' && approvedStatus !== 'Present' && approvedStatus !== 'Late') {
+    throwErr('VALIDATION', 'Approved status must be Present or Late.');
+  }
+
+  return withLock(function () {
+    var fresh = findById('CheckinRequests', 'RequestID', request.RequestID);
+    if (!fresh || fresh.Status !== 'Pending') {
+      return {
+        updated: false,
+        requestId: request.RequestID,
+        status: fresh ? fresh.Status : '',
+        message: 'This request has already been decided.'
+      };
+    }
+
+    var now = nowIso();
+    if (decision === 'reject') {
+      updateObjectById('CheckinRequests', 'RequestID', fresh.RequestID, {
+        Status: 'Rejected',
+        DecidedBy: session.userId,
+        DecidedAt: now,
+        Note: clean(payload.reason) || clean(fresh.Note)
+      });
+      return { updated: true, requestId: fresh.RequestID, status: 'Rejected' };
+    }
+
+    var date = toDateStr(checkin.AttendanceDate);
+    var sessionName = clean(checkin.Session) || 'Regular';
+    var existing = findAttendanceForCheckin(assignment, fresh.StudentID, date, sessionName);
+    if (existing) {
+      updateObjectById('CheckinRequests', 'RequestID', fresh.RequestID, {
+        Status: 'Approved',
+        DecidedBy: session.userId,
+        DecidedAt: now,
+        AttendanceID: existing.AttendanceID,
+        Note: clean(fresh.Note) || 'Already recorded'
+      });
+      return {
+        updated: true,
+        requestId: fresh.RequestID,
+        status: 'Approved',
+        attendanceId: existing.AttendanceID,
+        created: 0,
+        updatedRows: 0,
+        unchanged: 1
+      };
+    }
+
+    var result = applyAttendanceRecords(session, assignment, date, sessionName, [{
+      studentId: fresh.StudentID,
+      status: approvedStatus,
+      notes: 'QR check-in'
+    }]);
+    var attendanceId = result.ids[String(fresh.StudentID)] || '';
+
+    updateObjectById('CheckinRequests', 'RequestID', fresh.RequestID, {
+      Status: 'Approved',
+      DecidedBy: session.userId,
+      DecidedAt: now,
+      AttendanceID: attendanceId,
+      Note: clean(fresh.Note)
+    });
+
+    return {
+      updated: true,
+      requestId: fresh.RequestID,
+      status: 'Approved',
+      attendanceId: attendanceId,
+      created: result.counts.created,
+      updatedRows: result.counts.updated,
+      unchanged: result.counts.unchanged
+    };
+  });
+}
+
+/**
+ * Lecturer/Admin: close a session and expire anything still pending.
+ */
+function closeCheckin(session, payload) {
+  payload = payload || {};
+  var row = findById('CheckinSessions', 'CheckinSessionID', payload.checkinSessionId);
+  if (!row) throwErr('NOT_FOUND', 'Check-in session not found.');
+  var assignment = getAssignment(row.AssignmentID);
+  assertAssignmentAccess(session, assignment);
+
+  return withLock(function () {
+    var fresh = findById('CheckinSessions', 'CheckinSessionID', row.CheckinSessionID);
+    var now = nowIso();
+    if (fresh.Status !== 'Closed') {
+      updateObjectById('CheckinSessions', 'CheckinSessionID', fresh.CheckinSessionID, {
+        Status: 'Closed', ClosedAt: now
+      });
+    }
+
+    var expired = 0;
+    readTable('CheckinRequests').forEach(function (r) {
+      if (String(r.CheckinSessionID) !== String(fresh.CheckinSessionID)) return;
+      if (r.Status !== 'Pending') return;
+      updateObjectById('CheckinRequests', 'RequestID', r.RequestID, {
+        Status: 'Expired',
+        DecidedBy: session.userId,
+        DecidedAt: now,
+        Note: clean(r.Note) || 'Session closed'
+      });
+      expired++;
+    });
+
+    return { closed: true, checkinSessionId: fresh.CheckinSessionID, expiredRequests: expired };
+  });
 }
 
 // ==========================================================================
@@ -1848,6 +2366,14 @@ var ROUTES = {
   getStudentAttendance: { roles: [], handler: function (s, p) { return getStudentAttendance(s, p); } },
   getAttendanceAudit: { roles: ['Admin'], handler: function (s, p) { return getAttendanceAudit(p); } },
 
+  // Self check-in (QR / short code) + lecturer approval
+  startCheckin: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return startCheckin(s, p); } },
+  getCheckinSession: { roles: ['Student'], handler: function (s, p) { return getCheckinSession(s, p); } },
+  submitCheckin: { roles: ['Student'], handler: function (s, p) { return submitCheckin(s, p); } },
+  getCheckinRequests: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return getCheckinRequests(s, p); } },
+  decideCheckin: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return decideCheckin(s, p); } },
+  closeCheckin: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return closeCheckin(s, p); } },
+
   // Dashboard
   getDashboard: { roles: [], handler: function (s, p) { return getDashboard(s, p); } },
 
@@ -1888,4 +2414,3 @@ function selfTest() {
   Logger.log(JSON.stringify(out, null, 2));
   return out;
 }
-  

@@ -115,70 +115,84 @@ function saveAttendance(session, payload) {
   });
   var deduped = Object.keys(byStudent).map(function (id) { return byStudent[id]; });
 
-  return withLock(function () {
-    var existing = readTable('Attendance');
-    var existingMap = {};
-    existing.forEach(function (r) {
-      existingMap[attendanceKey(r.StudentID, r.SubjectID, r.ClassID, r.AttendanceDate, r.Session)] = r;
-    });
-
-    var newRows = [];
-    var auditRows = [];
-    var now = nowIso();
-    var counts = { created: 0, updated: 0, unchanged: 0 };
-
-    deduped.forEach(function (rec) {
-      var key = attendanceKey(rec.studentId, assignment.SubjectID, assignment.ClassID, date, sessionName);
-      var prev = existingMap[key];
-      var notes = clean(rec.notes);
-      if (!prev) {
-        var row = {
-          AttendanceID: newId('ATT'),
-          MajorID: assignment.MajorID,
-          YearID: assignment.YearID,
-          SemesterID: assignment.SemesterID,
-          ClassID: assignment.ClassID,
-          SubjectID: assignment.SubjectID,
-          LecturerID: assignment.LecturerID,
-          AssignmentID: assignment.AssignmentID,
-          StudentID: rec.studentId,
-          AttendanceDate: date,
-          Session: sessionName,
-          Status: rec.status,
-          Notes: notes,
-          RecordedBy: session.userId,
-          CreatedAt: now,
-          UpdatedAt: now
-        };
-        newRows.push(row);
-        existingMap[key] = row;
-        counts.created++;
-        auditRows.push(auditRow(row.AttendanceID, 'CREATE', '', rec.status, '', notes, session.userId, '', now));
-      } else {
-        if (prev.Status !== rec.status || clean(prev.Notes) !== notes) {
-          auditRows.push(auditRow(prev.AttendanceID, 'UPDATE', prev.Status, rec.status, prev.Notes, notes, session.userId, clean(rec.reason), now));
-          updateObjectById('Attendance', 'AttendanceID', prev.AttendanceID, {
-            Status: rec.status, Notes: notes, UpdatedAt: now, RecordedBy: session.userId
-          });
-          counts.updated++;
-        } else {
-          counts.unchanged++;
-        }
-      }
-    });
-
-    if (newRows.length) appendObjects('Attendance', newRows);
-    if (auditRows.length) appendObjects('AttendanceAuditLog', auditRows);
-
-    return {
-      date: date,
-      session: sessionName,
-      saved: deduped.length,
-      created: counts.created,
-      updated: counts.updated,
-      unchanged: counts.unchanged
-    };
+  var result = withLock(function () {
+    return applyAttendanceRecords(session, assignment, date, sessionName, deduped);
   });
+
+  return {
+    date: date,
+    session: sessionName,
+    saved: deduped.length,
+    created: result.counts.created,
+    updated: result.counts.updated,
+    unchanged: result.counts.unchanged
+  };
+}
+
+/**
+ * Write attendance rows for one assignment/date/session.
+ * The caller MUST already hold the script lock.
+ * Returns { counts, ids } where ids maps studentId -> AttendanceID.
+ */
+function applyAttendanceRecords(session, assignment, date, sessionName, records) {
+  var existing = readTable('Attendance');
+  var existingMap = {};
+  existing.forEach(function (r) {
+    existingMap[attendanceKey(r.StudentID, r.SubjectID, r.ClassID, r.AttendanceDate, r.Session)] = r;
+  });
+
+  var newRows = [];
+  var auditRows = [];
+  var now = nowIso();
+  var counts = { created: 0, updated: 0, unchanged: 0 };
+  var ids = {};
+
+  records.forEach(function (rec) {
+    var key = attendanceKey(rec.studentId, assignment.SubjectID, assignment.ClassID, date, sessionName);
+    var prev = existingMap[key];
+    var notes = clean(rec.notes);
+    if (!prev) {
+      var row = {
+        AttendanceID: newId('ATT'),
+        MajorID: assignment.MajorID,
+        YearID: assignment.YearID,
+        SemesterID: assignment.SemesterID,
+        ClassID: assignment.ClassID,
+        SubjectID: assignment.SubjectID,
+        LecturerID: assignment.LecturerID,
+        AssignmentID: assignment.AssignmentID,
+        StudentID: rec.studentId,
+        AttendanceDate: date,
+        Session: sessionName,
+        Status: rec.status,
+        Notes: notes,
+        RecordedBy: session.userId,
+        CreatedAt: now,
+        UpdatedAt: now
+      };
+      newRows.push(row);
+      existingMap[key] = row;
+      ids[String(rec.studentId)] = row.AttendanceID;
+      counts.created++;
+      auditRows.push(auditRow(row.AttendanceID, 'CREATE', '', rec.status, '', notes, session.userId, '', now));
+    } else {
+      ids[String(rec.studentId)] = prev.AttendanceID;
+      if (prev.Status !== rec.status || clean(prev.Notes) !== notes) {
+        auditRows.push(auditRow(prev.AttendanceID, 'UPDATE', prev.Status, rec.status, prev.Notes, notes, session.userId, clean(rec.reason), now));
+        updateObjectById('Attendance', 'AttendanceID', prev.AttendanceID, {
+          Status: rec.status, Notes: notes, UpdatedAt: now, RecordedBy: session.userId
+        });
+        counts.updated++;
+      } else {
+        counts.unchanged++;
+      }
+    }
+  });
+
+  if (newRows.length) appendObjects('Attendance', newRows);
+  if (auditRows.length) appendObjects('AttendanceAuditLog', auditRows);
+
+  return { counts: counts, ids: ids };
 }
 
 function auditRow(attendanceId, action, oldStatus, newStatus, oldNotes, newNotes, userId, reason, when) {
