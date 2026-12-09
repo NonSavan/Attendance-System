@@ -1,0 +1,14 @@
+# Local development
+local-dev/data.json
+local-dev/*.log
+
+# Secrets / local config
+.env
+.env.*
+apps-script/.clasp.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+node_modules/
+*.log

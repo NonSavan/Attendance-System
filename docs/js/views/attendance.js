@@ -1,0 +1,430 @@
+/**
+ * views/attendance.js
+ * Marking screen with cascading filters and duplicate-safe saving.
+ * Lists and the sheet are cached so navigation feels instant; the sheet is
+ * revalidated in the background and never clobbers unsaved edits.
+ */
+import { api } from '../api.js';
+import { swr, swrAll, readCache, invalidateCache, TTL } from '../cache.js';
+import { esc, toast, loading, emptyState, todayStr, formatDate } from '../ui.js';
+import { printAttendanceReport } from '../report.js';
+import { CONFIG } from '../config.js';
+
+const STATUSES = ['Present', 'Absent', 'Late', 'Excused'];
+const STATUS_LABEL = { Present: 'Present', Absent: 'Absent', Late: 'Late', Excused: 'Excused' };
+
+const STATIC_REQUESTS = [
+  { action: 'getAssignments', payload: {} },
+  { action: 'getAcademicYears', payload: {} },
+  { action: 'getSemesters', payload: {} }
+];
+
+export function render(view, ctx) {
+  const hasCache = STATIC_REQUESTS.every((r) => readCache(r.action, r.payload));
+  if (!hasCache) view.innerHTML = loading('Loading your classes…');
+
+  let started = false;
+  swrAll(STATIC_REQUESTS, {
+    ttl: TTL.STATIC,
+    onData: (results) => {
+      if (started) return;
+      started = true;
+      build(view, ctx, results[0], results[1], results[2]);
+    },
+    onError: (err) => {
+      if (!started) {
+        ctx.fail(err);
+        view.innerHTML = '<div class="empty-state"><p>Unable to load your classes.</p></div>';
+      }
+    }
+  }).catch(() => null);
+
+  return Promise.resolve();
+}
+
+function build(view, ctx, assignments, years, semesters) {
+  if (!assignments.length) {
+    view.innerHTML = `
+      <div class="page-head"><h2>Mark Attendance</h2></div>
+      <section class="card">${emptyState('No subjects are assigned to you yet.', 'Ask an administrator to assign subjects and classes.')}</section>`;
+    return;
+  }
+
+  const yearsMap = {}; years.forEach((y) => { yearsMap[y.yearId] = y.yearLabel; });
+  const semMap = {}; semesters.forEach((s) => { semMap[s.semesterId] = s.semesterName; });
+
+  const state = {
+    assignments,
+    yearsMap,
+    semMap,
+    sel: { majorId: '', yearId: '', semesterId: '', classId: '', subjectId: '' },
+    assignment: null,
+    date: todayStr(),
+    session: 'Regular',
+    students: [],
+    statuses: {},
+    notes: {},
+    saving: false,
+    dirty: false
+  };
+
+  view.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h2>Mark Attendance</h2>
+        <p class="muted">Select a class and subject, then record attendance for the session.</p>
+      </div>
+      <div class="date-chip">${esc(formatDate(state.date))}</div>
+    </div>
+
+    <section class="card filter-card">
+      <div class="filter-grid">
+        <label class="field"><span>Major</span><select id="fMajor"></select></label>
+        <label class="field"><span>Academic Year</span><select id="fYear"></select></label>
+        <label class="field"><span>Semester</span><select id="fSemester"></select></label>
+        <label class="field"><span>Class</span><select id="fClass"></select></label>
+        <label class="field"><span>Subject</span><select id="fSubject"></select></label>
+        <label class="field"><span>Attendance Date</span><input type="date" id="fDate" value="${esc(state.date)}" /></label>
+        <label class="field"><span>Session</span><input type="text" id="fSession" value="Regular" placeholder="e.g. Regular" /></label>
+      </div>
+    </section>
+
+    <div id="sheetArea"></div>`;
+
+  const sel = {
+    major: view.querySelector('#fMajor'),
+    year: view.querySelector('#fYear'),
+    semester: view.querySelector('#fSemester'),
+    class: view.querySelector('#fClass'),
+    subject: view.querySelector('#fSubject'),
+    date: view.querySelector('#fDate'),
+    session: view.querySelector('#fSession')
+  };
+  const sheetArea = view.querySelector('#sheetArea');
+
+  // ---- Cascading options ------------------------------------------------
+  function uniqueOptions(items, idKey, labelFn) {
+    const seen = {};
+    const out = [];
+    items.forEach((it) => {
+      const id = it[idKey];
+      if (!id || seen[id]) return;
+      seen[id] = true;
+      out.push({ id, label: labelFn(it) });
+    });
+    return out.sort((a, b) => String(a.label).localeCompare(String(b.label)));
+  }
+
+  function fillSelect(node, options, current, placeholder) {
+    let keep = options.some((o) => o.id === current) ? current : '';
+    if (!keep && options.length === 1) keep = options[0].id;
+    node.innerHTML = `<option value="">${esc(placeholder)}</option>` +
+      options.map((o) => `<option value="${esc(o.id)}" ${o.id === keep ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+    return keep;
+  }
+
+  function reconstructSelects() {
+    const s = state.sel;
+
+    // Major
+    const majorOpts = uniqueOptions(assignments, 'majorId', (a) => a.majorName || a.majorId);
+    s.majorId = fillSelect(sel.major, majorOpts, s.majorId, 'Select major');
+
+    // Year
+    const yearPool = assignments.filter((a) => !s.majorId || a.majorId === s.majorId);
+    const yearOpts = uniqueOptions(yearPool, 'yearId', (a) => state.yearsMap[a.yearId] || a.yearId);
+    s.yearId = fillSelect(sel.year, yearOpts, s.yearId, 'Select year');
+
+    // Semester
+    const semPool = yearPool.filter((a) => !s.yearId || a.yearId === s.yearId);
+    const semOpts = uniqueOptions(semPool, 'semesterId', (a) => state.semMap[a.semesterId] || a.semesterId);
+    s.semesterId = fillSelect(sel.semester, semOpts, s.semesterId, 'Select semester');
+
+    // Class
+    const classPool = semPool.filter((a) => !s.semesterId || a.semesterId === s.semesterId);
+    const classOpts = uniqueOptions(classPool, 'classId', (a) => a.className || a.classId);
+    s.classId = fillSelect(sel.class, classOpts, s.classId, 'Select class');
+
+    // Subject
+    const subjPool = classPool.filter((a) => !s.classId || a.classId === s.classId);
+    const subjOpts = uniqueOptions(subjPool, 'subjectId', (a) => a.subjectCode ? a.subjectCode + ' · ' + a.subjectName : a.subjectName);
+    s.subjectId = fillSelect(sel.subject, subjOpts, s.subjectId, 'Select subject');
+
+    // Resolve assignment
+    state.assignment = assignments.find((a) =>
+      a.majorId === s.majorId && a.yearId === s.yearId && a.semesterId === s.semesterId &&
+      a.classId === s.classId && a.subjectId === s.subjectId) || null;
+
+    if (state.assignment) maybeLoad();
+    else sheetArea.innerHTML = emptyState('Select major, year, semester, class and subject.', 'Students will appear here once a class is chosen.');
+  }
+
+  let loadSeq = 0;
+  function maybeLoad() {
+    if (!state.assignment) return;
+    const seq = ++loadSeq;
+    const payload = {
+      assignmentId: state.assignment.assignmentId,
+      date: state.date,
+      session: state.session
+    };
+    const cached = readCache('getAttendanceSheet', payload);
+    if (!cached) sheetArea.innerHTML = loading('Loading students…');
+
+    swr('getAttendanceSheet', payload, {
+      ttl: TTL.SHEET,
+      onData: (sheet, meta) => {
+        if (seq !== loadSeq) return;
+        if (meta && meta.fromCache) applySheet(sheet);
+        else if (!state.dirty) applySheet(sheet);
+      },
+      onError: (err) => {
+        if (seq !== loadSeq) return;
+        if (!cached) {
+          ctx.fail(err);
+          sheetArea.innerHTML = emptyState('Unable to load this class.');
+        }
+      }
+    }).catch(() => null);
+  }
+
+  function applySheet(sheet) {
+    state.dirty = false;
+    state.students = sheet.students;
+    state.statuses = {};
+    state.notes = {};
+    sheet.students.forEach((st) => {
+      if (st.status) state.statuses[st.studentId] = st.status;
+      if (st.notes) state.notes[st.studentId] = st.notes;
+    });
+    state.sheet = sheet;
+    renderSheet();
+  }
+
+  // ---- Attendance sheet -------------------------------------------------
+  function renderSheet() {
+    const a = state.assignment;
+    sheetArea.innerHTML = `
+      <section class="card">
+        <div class="card-head sheet-head">
+          <div>
+            <h3>${esc(a.subjectName)}</h3>
+            <p class="muted small">${esc(a.className)} · ${esc(a.lecturerName)} · ${esc(formatDate(state.date))} · Session: ${esc(state.session)}</p>
+          </div>
+          <div class="sheet-actions">
+            <button class="btn btn-ghost" id="markAll">Mark all present</button>
+            <button class="btn btn-ghost" id="clearAll">Clear</button>
+            <button class="btn btn-primary" id="printBtn" title="Open a printable report; choose Save as PDF">Print / PDF</button>
+          </div>
+        </div>
+
+        <div class="sheet-summary" id="sheetSummary"></div>
+
+        ${state.students.length ? `
+        <div class="table-wrap">
+          <table class="data-table attendance-table">
+            <thead><tr>
+              <th style="width:56px">#</th><th>Student</th><th style="width:150px">Code</th>
+              <th style="width:320px">Status</th><th>Notes</th>
+            </tr></thead>
+            <tbody id="attBody">
+              ${state.students.map((st, i) => rowHtml(st, i)).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="sheet-footer">
+          <span class="muted small" id="saveHint"></span>
+          <button class="btn btn-primary" id="saveBtn">Save attendance</button>
+        </div>` : emptyState('No active students in this class.')}
+      </section>`;
+
+    bindSheetEvents();
+    updateSummary();
+  }
+
+  function rowHtml(st, i) {
+    const current = state.statuses[st.studentId] || '';
+    return `<tr data-student="${esc(st.studentId)}">
+      <td class="muted">${i + 1}</td>
+      <td><span class="strong">${esc(st.fullName)}</span></td>
+      <td class="muted">${esc(st.studentCode)}</td>
+      <td>
+        <div class="status-group">
+          ${STATUSES.map((s) => `
+            <button type="button" class="status-btn st-${s.toLowerCase()} ${current === s ? 'active' : ''}" data-status="${s}">${STATUS_LABEL[s]}</button>`).join('')}
+        </div>
+      </td>
+      <td><input class="note-input" data-note="${esc(st.studentId)}" value="${esc(state.notes[st.studentId] || '')}" placeholder="Optional note" /></td>
+    </tr>`;
+  }
+
+  function bindSheetEvents() {
+    const body = sheetArea.querySelector('#attBody');
+    if (body) {
+      body.addEventListener('click', (e) => {
+        const btn = e.target.closest('.status-btn');
+        if (!btn) return;
+        const row = btn.closest('tr');
+        const studentId = row.getAttribute('data-student');
+        state.statuses[studentId] = btn.getAttribute('data-status');
+        state.dirty = true;
+        row.querySelectorAll('.status-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        updateSummary();
+      });
+      body.addEventListener('input', (e) => {
+        const input = e.target.closest('[data-note]');
+        if (!input) return;
+        state.notes[input.getAttribute('data-note')] = input.value;
+        state.dirty = true;
+      });
+    }
+
+    const markAll = sheetArea.querySelector('#markAll');
+    if (markAll) markAll.addEventListener('click', () => {
+      state.students.forEach((st) => { state.statuses[st.studentId] = 'Present'; });
+      state.dirty = true;
+      rebuildBodyActive();
+      updateSummary();
+    });
+    const clearAll = sheetArea.querySelector('#clearAll');
+    if (clearAll) clearAll.addEventListener('click', () => {
+      state.students.forEach((st) => { delete state.statuses[st.studentId]; });
+      state.dirty = true;
+      rebuildBodyActive();
+      updateSummary();
+    });
+    const printBtn = sheetArea.querySelector('#printBtn');
+    if (printBtn) printBtn.addEventListener('click', printPdf);
+    const saveBtn = sheetArea.querySelector('#saveBtn');
+    if (saveBtn) saveBtn.addEventListener('click', save);
+  }
+
+  function rebuildBodyActive() {
+    sheetArea.querySelectorAll('#attBody tr').forEach((row) => {
+      const id = row.getAttribute('data-student');
+      const status = state.statuses[id];
+      row.querySelectorAll('.status-btn').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-status') === status);
+      });
+    });
+  }
+
+  function summaryOf() {
+    const out = { Present: 0, Absent: 0, Late: 0, Excused: 0, unmarked: 0 };
+    state.students.forEach((st) => {
+      const s = state.statuses[st.studentId];
+      if (s) out[s]++;
+      else out.unmarked++;
+    });
+    return out;
+  }
+
+  function updateSummary() {
+    const el = sheetArea.querySelector('#sheetSummary');
+    if (!el) return;
+    const s = summaryOf();
+    const total = state.students.length;
+    const rate = total ? Math.round(((s.Present + s.Late) / total) * 100) : 0;
+    el.innerHTML = `
+      <span class="pill pill-present">Present ${s.Present}</span>
+      <span class="pill pill-absent">Absent ${s.Absent}</span>
+      <span class="pill pill-late">Late ${s.Late}</span>
+      <span class="pill pill-excused">Excused ${s.Excused}</span>
+      <span class="pill pill-muted">Unmarked ${s.unmarked}</span>
+      <span class="pill pill-rate">Attendance ${rate}%</span>`;
+    const hint = sheetArea.querySelector('#saveHint');
+    if (hint) hint.textContent = `${total - s.unmarked} of ${total} marked`;
+  }
+
+  function printPdf() {
+    const a = state.assignment;
+    const students = state.students.map((st) => ({
+      studentCode: st.studentCode,
+      fullName: st.fullName,
+      status: state.statuses[st.studentId] || ''
+    }));
+    if (!students.length) {
+      toast('No students to print.', 'error');
+      return;
+    }
+    printAttendanceReport({
+      faculty: CONFIG.FACULTY_NAME,
+      major: a.majorName || '',
+      className: a.className,
+      subjectName: a.subjectName,
+      date: state.date,
+      session: state.session,
+      lecturerName: a.lecturerName,
+      students,
+      preparedBy: (ctx.user && ctx.user.fullName) || a.lecturerName
+    });
+  }
+
+  async function save() {
+    if (state.saving) return;
+    const records = state.students
+      .filter((st) => state.statuses[st.studentId])
+      .map((st) => ({
+        studentId: st.studentId,
+        status: state.statuses[st.studentId],
+        notes: state.notes[st.studentId] || ''
+      }));
+
+    if (!records.length) {
+      toast('Mark at least one student before saving.', 'error');
+      return;
+    }
+    const unmarked = state.students.length - records.length;
+    if (unmarked > 0) {
+      const proceed = window.confirm(`${unmarked} student(s) are unmarked and will be skipped. Continue?`);
+      if (!proceed) return;
+    }
+
+    const btn = sheetArea.querySelector('#saveBtn');
+    state.saving = true;
+    btn.disabled = true;
+    btn.textContent = 'Saving…';
+    try {
+      const result = await api.saveAttendance({
+        assignmentId: state.assignment.assignmentId,
+        date: state.date,
+        session: state.session,
+        records
+      });
+      invalidateCache(['getAttendanceSheet', 'getAttendanceHistory', 'getAttendanceReport', 'getDashboard', 'getStudentAttendance']);
+      toast(`Attendance saved — ${result.created} new, ${result.updated} updated.`, 'success');
+      state.saving = false;
+      state.dirty = false;
+      await maybeLoad();
+    } catch (err) {
+      ctx.fail(err);
+      state.saving = false;
+      const b = sheetArea.querySelector('#saveBtn');
+      if (b) { b.disabled = false; b.textContent = 'Save attendance'; }
+    }
+  }
+
+  // ---- Wire filters -----------------------------------------------------
+  ['major', 'year', 'semester', 'class', 'subject'].forEach((key) => {
+    sel[key].addEventListener('change', () => {
+      const map = { major: 'majorId', year: 'yearId', semester: 'semesterId', class: 'classId', subject: 'subjectId' };
+      state.sel[map[key]] = sel[key].value;
+      state.dirty = false;
+      reconstructSelects();
+    });
+  });
+
+  sel.date.addEventListener('change', () => {
+    state.date = sel.date.value || todayStr();
+    state.dirty = false;
+    if (state.assignment) maybeLoad();
+  });
+  sel.session.addEventListener('change', () => {
+    state.session = sel.session.value.trim() || 'Regular';
+    state.dirty = false;
+    if (state.assignment) maybeLoad();
+  });
+
+  // Auto-select single options at each level for a faster workflow.
+  reconstructSelects();
+}
