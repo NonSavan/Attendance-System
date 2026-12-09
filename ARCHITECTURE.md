@@ -241,7 +241,7 @@ have two records for the same session and duplicate submissions are impossible.
 | Token | text | 256-bit random token encoded in the QR URL |
 | Code | text | short manual fallback code, unique among open sessions |
 | Status | text | `Open` / `Closed` / `Expired` |
-| ExpiresAt | ISO | default 15 minutes after creation |
+| ExpiresAt | ISO | 15 / 30 / 60-minute scan window (default 15); editable while open |
 | CreatedBy / CreatedAt / ClosedAt | text/ISO | audit fields |
 
 ### CheckinRequests
@@ -390,11 +390,12 @@ protected action. The frontend only hides UI; it is never trusted.
 | `getAttendanceSheet` | Admin, Lecturer | `assignmentId,date,session` | students + saved statuses |
 | `saveAttendance` | Admin, Lecturer | `assignmentId,date,session,records[]` | created/updated counts |
 | `updateAttendance` | Admin, Lecturer | `attendanceId,status,notes,reason` | updated record |
-| `getAttendanceHistory` | any (scoped) | filters | enriched records |
+| `getAttendanceHistory` | any (scoped) | filters, `page?,pageSize?` (22 default, max 200), `all?` | enriched records + total/page metadata; only the requested page is enriched |
 | `getAttendanceReport` | any (scoped) | filters | per-subject aggregates |
 | `getStudentAttendance` | any (scoped) | `studentId?` | student summary |
 | `getAttendanceAudit` | Admin | `attendanceId?` | audit log |
-| `startCheckin` | Admin, Lecturer | `assignmentId,date,session,ttlMinutes?,force?` | open/resumed session with token + code |
+| `startCheckin` | Admin, Lecturer | `assignmentId,date,session,ttlMinutes?,force?` | open/resumed session with token + code; `ttlMinutes` is 15/30/60 |
+| `updateCheckinDuration` | Admin, Lecturer | `checkinSessionId,ttlMinutes` | open session with a new expiry |
 | `getCheckinSession` | Student | `token` or `code` | session detail + own request status |
 | `submitCheckin` | Student | `token` or `code`, `note?` | `Pending` / `Approved` / `AlreadyRecorded` |
 | `getCheckinRequests` | Admin, Lecturer | `checkinSessionId` | session + requests + summary |
@@ -419,9 +420,13 @@ protected action. The frontend only hides UI; it is never trusted.
 - `config.js` — only non-secret settings (`API_URL`).
 - `api.js` — one place for request/response handling and error mapping.
 - `store.js` — session persistence only.
+- `cache.js` — stale-while-revalidate cache; cached pages paint before refresh.
 - `ui.js` — presentation helpers (escaping, toasts, modals, CSV).
 - `app.js` — shell + hash router; decides which views a role can open.
-- `views/*` — one file per screen. Adding a screen = add a file + a route entry.
+- `views/*` — one file per screen. Pages paint a zeroed/placeholder shell first,
+  then fill values as responses arrive. History records are fetched 22 per page
+  and the `<` / `>` buttons request the previous/next server page. The summary
+  table is paged the same way (22 rows) without re-querying.
 - `views/checkin.js` — student self check-in (`#/checkin/<token>` or manual code);
   `views/attendance.js` hosts the lecturer QR modal and approval poller.
 - `vendor/qrcode-generator.js` — vendored MIT QR encoder (no CDN, no token leaves

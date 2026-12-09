@@ -114,9 +114,17 @@ const sandbox = {
       h.update(asBuffer(value));
       return Array.from(h.digest());
     },
-    formatDate: (d) => {
+    formatDate: (d, tz, fmt) => {
       const p = (n) => String(n).padStart(2, '0');
-      return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate());
+      const date = d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate());
+      if (!fmt || fmt === 'yyyy-MM-dd') return date;
+      return String(fmt)
+        .replace('yyyy', d.getUTCFullYear())
+        .replace('MM', p(d.getUTCMonth() + 1))
+        .replace('dd', p(d.getUTCDate()))
+        .replace('HH', p(d.getUTCHours()))
+        .replace('mm', p(d.getUTCMinutes()))
+        .replace('ss', p(d.getUTCSeconds()));
     }
   },
   LockService: { getScriptLock: () => ({ tryLock: () => true, waitLock: () => {}, releaseLock: () => {} }) },

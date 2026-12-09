@@ -12,6 +12,8 @@ import { CONFIG } from '../config.js';
 
 const STATUSES = ['Present', 'Absent', 'Late', 'Excused'];
 const STATUS_LABEL = { Present: 'Present', Absent: 'Absent', Late: 'Late', Excused: 'Excused' };
+const QR_TTL_OPTIONS = [15, 30, 60];
+let lastQrTtl = 15;
 
 const STATIC_REQUESTS = [
   { action: 'getAssignments', payload: {} },
@@ -21,7 +23,7 @@ const STATIC_REQUESTS = [
 
 export function render(view, ctx) {
   const hasCache = STATIC_REQUESTS.every((r) => readCache(r.action, r.payload));
-  if (!hasCache) view.innerHTML = loading('Loading your classes…');
+  if (!hasCache) view.innerHTML = attendanceShell();
 
   let started = false;
   swrAll(STATIC_REQUESTS, {
@@ -34,12 +36,39 @@ export function render(view, ctx) {
     onError: (err) => {
       if (!started) {
         ctx.fail(err);
-        view.innerHTML = '<div class="empty-state"><p>Unable to load your classes.</p></div>';
+        const area = view.querySelector('#sheetArea');
+        if (area) area.innerHTML = emptyState('Unable to load your classes.', 'Check your connection and try again.');
+        else view.innerHTML = '<div class="empty-state"><p>Unable to load your classes.</p></div>';
       }
     }
   }).catch(() => null);
 
   return Promise.resolve();
+}
+
+function attendanceShell() {
+  return `
+    <div class="page-head">
+      <div>
+        <h2>Mark Attendance</h2>
+        <p class="muted">Select a class and subject, then record attendance for the session.</p>
+      </div>
+      <div class="date-chip">${esc(formatDate(todayStr()))}</div>
+    </div>
+
+    <section class="card filter-card">
+      <div class="filter-grid">
+        <label class="field"><span>Major</span><select disabled><option>Loading…</option></select></label>
+        <label class="field"><span>Academic Year</span><select disabled><option>Loading…</option></select></label>
+        <label class="field"><span>Semester</span><select disabled><option>Loading…</option></select></label>
+        <label class="field"><span>Class</span><select disabled><option>Loading…</option></select></label>
+        <label class="field"><span>Subject</span><select disabled><option>Loading…</option></select></label>
+        <label class="field"><span>Attendance Date</span><input type="date" value="${esc(todayStr())}" disabled /></label>
+        <label class="field"><span>Session</span><input type="text" value="Regular" disabled /></label>
+      </div>
+    </section>
+
+    <div id="sheetArea">${emptyState('Loading your classes…', 'The marking sheet will appear as soon as your assignments are ready.')}</div>`;
 }
 
 function build(view, ctx, assignments, years, semesters) {
@@ -85,7 +114,7 @@ function build(view, ctx, assignments, years, semesters) {
         <label class="field"><span>Class</span><select id="fClass"></select></label>
         <label class="field"><span>Subject</span><select id="fSubject"></select></label>
         <label class="field"><span>Attendance Date</span><input type="date" id="fDate" value="${esc(state.date)}" /></label>
-        <label class="field"><span>Session</span><input type="text" id="fSession" value="Regular" placeholder="e.g. Regular" /></label>
+        <label class="field"><span>Session</span><input type="text" id="fSession" list="sessionOptions" value="Regular" placeholder="e.g. Regular" /><datalist id="sessionOptions"><option value="Regular"></option><option value="Morning"></option><option value="Afternoon"></option><option value="Evening" label="Evening (starts 5:30 PM)"></option></datalist></label>
       </div>
     </section>
 
@@ -391,18 +420,21 @@ function build(view, ctx, assignments, years, semesters) {
     }
     return requests.map((r) => {
       const badge = `<span class="badge badge-${esc(String(r.status || '').toLowerCase())}">${esc(r.status)}</span>`;
+      const late = Number(r.lateMinutes) || 0;
+      const lateNote = late > 0 ? `<span class="pill pill-late">${late} min late</span>` : '';
+      const suggested = r.suggestedStatus === 'Late' ? 'Late' : 'Present';
       if (r.status === 'Pending') {
         return `<div class="qr-request" data-request="${esc(r.requestId)}" data-student="${esc(r.studentId)}">
-          <div class="qr-request-info"><strong>${esc(r.studentName)}</strong><span class="muted small">${esc(r.studentCode)}</span></div>
+          <div class="qr-request-info"><strong>${esc(r.studentName)}</strong><span class="muted small">${esc(r.studentCode)}</span>${lateNote}</div>
           <div class="qr-request-actions">
-            <select data-role="status" class="qr-status"><option value="Present">Present</option><option value="Late">Late</option></select>
+            <select data-role="status" class="qr-status"><option value="Present"${suggested === 'Present' ? ' selected' : ''}>Present</option><option value="Late"${suggested === 'Late' ? ' selected' : ''}>Late${late > 0 ? ' · ' + late + ' min' : ''}</option></select>
             <button type="button" class="btn btn-primary btn-sm" data-act="approve">Approve</button>
             <button type="button" class="btn btn-ghost btn-sm" data-act="reject">Reject</button>
           </div>
         </div>`;
       }
       return `<div class="qr-request decided" data-request="${esc(r.requestId)}" data-student="${esc(r.studentId)}">
-        <div class="qr-request-info"><strong>${esc(r.studentName)}</strong><span class="muted small">${esc(r.studentCode)}</span></div>
+        <div class="qr-request-info"><strong>${esc(r.studentName)}</strong><span class="muted small">${esc(r.studentCode)}</span>${lateNote}</div>
         ${badge}
       </div>`;
     }).join('');
@@ -442,7 +474,12 @@ function build(view, ctx, assignments, years, semesters) {
             <p class="muted small">${esc(checkin.subjectCode ? checkin.subjectCode + ' · ' + checkin.subjectName : checkin.subjectName)}</p>
             <p class="muted small">${esc(checkin.className)} · ${esc(formatDate(checkin.attendanceDate))} · Session: ${esc(checkin.session)}</p>
           </div>
-          <span class="pill pill-rate" id="qrTimer">${esc(formatRemaining(checkin.expiresAt))}</span>
+          <div class="qr-controls">
+            <label class="qr-window-field"><span>Scan window</span>
+              <select id="qrWindow">${ttlOptionsHtml(checkin.ttlMinutes)}</select>
+            </label>
+            <span class="pill pill-rate" id="qrTimer">${esc(formatRemaining(checkin.expiresAt))}</span>
+          </div>
         </div>
 
         <div class="qr-body">
@@ -482,6 +519,30 @@ function build(view, ctx, assignments, years, semesters) {
 
     const done = handle.body.querySelector('#qrDone');
     if (done) done.addEventListener('click', () => { finishQr(); handle.close(); });
+
+    const windowSel = handle.body.querySelector('#qrWindow');
+    if (windowSel) windowSel.addEventListener('change', async () => {
+      const ttl = Number(windowSel.value) || 15;
+      const previous = Number(checkin.ttlMinutes) || 15;
+      windowSel.disabled = true;
+      try {
+        const updated = await api.updateCheckinDuration({
+          checkinSessionId: checkin.checkinSessionId,
+          ttlMinutes: ttl
+        });
+        checkin.ttlMinutes = Number(updated.ttlMinutes) || ttl;
+        checkin.expiresAt = updated.expiresAt;
+        lastQrTtl = checkin.ttlMinutes;
+        const timer = handle.body.querySelector('#qrTimer');
+        if (timer) timer.textContent = formatRemaining(checkin.expiresAt);
+        toast(`Scan window set to ${ttlLabel(checkin.ttlMinutes)}.`, 'success');
+      } catch (err) {
+        ctx.fail(err);
+        if (windowSel.isConnected) windowSel.value = String(previous);
+      } finally {
+        if (windowSel.isConnected) windowSel.disabled = false;
+      }
+    });
 
     const end = handle.body.querySelector('#qrEnd');
     if (end) end.addEventListener('click', async () => {
@@ -556,34 +617,67 @@ function build(view, ctx, assignments, years, semesters) {
     }, 5000);
   }
 
-  async function openQr() {
+  function ttlLabel(minutes) {
+    return Number(minutes) >= 60 ? '1 hour' : minutes + ' minutes';
+  }
+
+  function ttlOptionsHtml(selected) {
+    return QR_TTL_OPTIONS.map((m) =>
+      `<option value="${m}"${Number(selected) === m ? ' selected' : ''}>${ttlLabel(m)}</option>`).join('');
+  }
+
+  function openQr() {
     if (!state.assignment) return;
     stopQrTimers();
-    const handle = modal({ title: 'QR check-in', wide: true, body: loading('Starting check-in…') });
-    let checkin;
-    try {
-      checkin = await api.startCheckin({
-        assignmentId: state.assignment.assignmentId,
-        date: state.date,
-        session: state.session
-      });
-    } catch (err) {
-      handle.body.innerHTML = `<div class="empty-state"><p>${esc(err.message || 'Could not start check-in.')}</p></div>`;
-      return;
-    }
-    const url = checkinUrl(checkin.token);
-    let qrDataUrl = '';
-    try {
-      if (typeof window.qrcode === 'function') {
-        const qr = window.qrcode(0, 'M');
-        qr.addData(url);
-        qr.make();
-        qrDataUrl = qr.createDataURL(6, 8);
+    const handle = modal({ title: 'QR check-in', wide: true, body: `
+      <div class="qr-setup">
+        <p class="muted">Choose how long students can scan this QR. You can change it while the session is open.</p>
+        <label class="field"><span>Scan window</span>
+          <select id="qrTtl">${ttlOptionsHtml(lastQrTtl)}</select>
+        </label>
+        <p class="qr-hint"><strong>Evening sessions:</strong> use Session “Evening”. Scans through 5:45 PM are on time; later scans are Late by the minutes since 5:30 PM — pick a longer window (e.g. 1 hour) so late students can still scan.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-primary" id="qrStart">Start check-in</button>
+        </div>
+      </div>` });
+
+    const select = handle.body.querySelector('#qrTtl');
+    if (select) select.addEventListener('change', () => { lastQrTtl = Number(select.value) || 15; });
+
+    const start = handle.body.querySelector('#qrStart');
+    if (start) start.addEventListener('click', async () => {
+      const ttl = Number(select.value) || 15;
+      lastQrTtl = ttl;
+      start.disabled = true;
+      handle.body.innerHTML = loading('Starting check-in…');
+      let checkin;
+      try {
+        checkin = await api.startCheckin({
+          assignmentId: state.assignment.assignmentId,
+          date: state.date,
+          session: state.session,
+          ttlMinutes: ttl
+        });
+      } catch (err) {
+        if (!document.body.contains(handle.overlay)) return;
+        handle.body.innerHTML = `<div class="empty-state"><p>${esc(err.message || 'Could not start check-in.')}</p></div>`;
+        return;
       }
-    } catch (err) {
-      qrDataUrl = '';
-    }
-    renderQrModal(handle, checkin, url, qrDataUrl);
+      if (!document.body.contains(handle.overlay)) return;
+      const url = checkinUrl(checkin.token);
+      let qrDataUrl = '';
+      try {
+        if (typeof window.qrcode === 'function') {
+          const qr = window.qrcode(0, 'M');
+          qr.addData(url);
+          qr.make();
+          qrDataUrl = qr.createDataURL(6, 8);
+        }
+      } catch (err) {
+        qrDataUrl = '';
+      }
+      renderQrModal(handle, checkin, url, qrDataUrl);
+    });
   }
 
   async function save() {

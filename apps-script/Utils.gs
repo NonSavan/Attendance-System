@@ -104,6 +104,7 @@ function ensureSheet(name, headers) {
       .setBackground('#1f3b57')
       .setFontColor('#ffffff');
   }
+  invalidateTableCache(name);
   return sh;
 }
 
@@ -120,14 +121,37 @@ function getHeaders(sh) {
 }
 
 /**
+ * Request-scoped read cache. A single API call often reads the same sheet
+ * (Students, Subjects, Classes, SubjectAssignments…) several times; caching the
+ * parsed rows here avoids repeated getDataRange() round-trips, which is the
+ * slowest part of an Apps Script request. The cache never outlives a request
+ * (Code.gs resets it) and every write invalidates the affected sheet.
+ */
+var __tableCache = {};
+
+function resetTableCache() {
+  __tableCache = {};
+}
+
+function invalidateTableCache(name) {
+  if (!name) { __tableCache = {}; return; }
+  delete __tableCache[name];
+}
+
+/**
  * Read a full sheet as an array of plain objects keyed by header.
  * Empty rows are skipped. Date values are normalised to ISO strings.
+ * Results are cached for the current request; callers get a fresh array so
+ * they may sort/filter it without affecting the cached copy.
  */
 function readTable(name) {
+  if (Object.prototype.hasOwnProperty.call(__tableCache, name)) {
+    return __tableCache[name].slice();
+  }
   var sh = getSheet(name);
   if (!sh) return [];
   var values = sh.getDataRange().getValues();
-  if (values.length < 2) return [];
+  if (values.length < 2) { __tableCache[name] = []; return []; }
   var headers = values[0].map(String);
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -143,7 +167,8 @@ function readTable(name) {
     }
     out.push(obj);
   }
-  return out;
+  __tableCache[name] = out;
+  return out.slice();
 }
 
 function normaliseCell(v) {
@@ -161,6 +186,7 @@ function appendObject(name, obj) {
     return obj[h] !== undefined && obj[h] !== null ? obj[h] : '';
   });
   sh.appendRow(row);
+  invalidateTableCache(name);
   return obj;
 }
 
@@ -174,22 +200,13 @@ function appendObjects(name, objs) {
     });
   });
   sh.getRange(sh.getLastRow() + 1, 1, rows.length, headers.length).setValues(rows);
+  invalidateTableCache(name);
 }
 
 function findById(name, idField, id) {
-  var sh = getSheet(name);
-  if (!sh) return null;
-  var values = sh.getDataRange().getValues();
-  if (values.length < 2) return null;
-  var headers = values[0].map(String);
-  var idCol = headers.indexOf(idField);
-  if (idCol < 0) return null;
-  for (var r = 1; r < values.length; r++) {
-    if (String(values[r][idCol]) === String(id)) {
-      var obj = {};
-      for (var c = 0; c < headers.length; c++) obj[headers[c]] = normaliseCell(values[r][c]);
-      return obj;
-    }
+  var rows = readTable(name);
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i][idField]) === String(id)) return rows[i];
   }
   return null;
 }
@@ -209,6 +226,7 @@ function updateObjectById(name, idField, id, patch) {
         if (c >= 0) values[r][c] = patch[key] === null || patch[key] === undefined ? '' : patch[key];
       }
       sh.getRange(r + 1, 1, 1, headers.length).setValues([values[r]]);
+      invalidateTableCache(name);
       return true;
     }
   }

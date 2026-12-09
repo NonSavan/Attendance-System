@@ -20,12 +20,15 @@ A serverless attendance platform for a university department, built for the
 - Cascading attendance flow: Major → Academic Year → Semester → Class → Subject → Date
 - Attendance statuses: **Present, Absent, Late, Excused**
 - Duplicate-proof saving (one record per student + subject + class + date + session)
-- **QR self check-in:** lecturer opens a 15-minute session, students scan/enter a code, lecturer approves Present/Late
+- **QR self check-in:** lecturer opens a session with a **15 / 30 / 60-minute** scan window (editable while open), students scan/enter a code, lecturer approves Present/Late
+- **Evening sessions (5:30 PM start):** scans up to 5:45 PM are on time; later scans are **Late by the minutes since 5:30 PM**
 - Corrections keep a full **audit log**
 - Metadata-driven admin console (add majors, subjects, classes, lecturers, users…)
 - Dashboard with counts, today's summary, attendance % by subject and recent records
 - Student self-service portal (read-only)
-- Responsive academic UI with sidebar navigation, search/filter, toasts, loading states
+- Responsive academic UI with sidebar navigation, search/filter, toasts
+- Instant page shells (zeroed placeholders) with background data refresh
+- Server-side pagination for History & Reports (22 records per page, with `<` / `>` page buttons)
 - CSV export for reports
 
 ---

@@ -41,7 +41,13 @@ var CONFIG = {
   // Self check-in: lecturer opens a short-lived session, students scan a QR
   // (or enter the short code) and the lecturer approves each request.
   CHECKIN_TTL_MINUTES: 15,
-  CHECKIN_CODE_LENGTH: 6
+  CHECKIN_TTL_OPTIONS: [15, 30, 60],
+  CHECKIN_CODE_LENGTH: 6,
+
+  // Evening sessions use a fixed 5:30 PM start. Scans up to 15 minutes after
+  // the start are on time; later scans are Late and record minutes from 5:30 PM.
+  EVENING_START_TIME: '17:30',
+  EVENING_GRACE_MINUTES: 15
 };
 
 // Canonical attendance statuses.
@@ -234,6 +240,7 @@ function ensureSheet(name, headers) {
       .setBackground('#1f3b57')
       .setFontColor('#ffffff');
   }
+  invalidateTableCache(name);
   return sh;
 }
 
@@ -250,14 +257,37 @@ function getHeaders(sh) {
 }
 
 /**
+ * Request-scoped read cache. A single API call often reads the same sheet
+ * (Students, Subjects, Classes, SubjectAssignments…) several times; caching the
+ * parsed rows here avoids repeated getDataRange() round-trips, which is the
+ * slowest part of an Apps Script request. The cache never outlives a request
+ * (Code.gs resets it) and every write invalidates the affected sheet.
+ */
+var __tableCache = {};
+
+function resetTableCache() {
+  __tableCache = {};
+}
+
+function invalidateTableCache(name) {
+  if (!name) { __tableCache = {}; return; }
+  delete __tableCache[name];
+}
+
+/**
  * Read a full sheet as an array of plain objects keyed by header.
  * Empty rows are skipped. Date values are normalised to ISO strings.
+ * Results are cached for the current request; callers get a fresh array so
+ * they may sort/filter it without affecting the cached copy.
  */
 function readTable(name) {
+  if (Object.prototype.hasOwnProperty.call(__tableCache, name)) {
+    return __tableCache[name].slice();
+  }
   var sh = getSheet(name);
   if (!sh) return [];
   var values = sh.getDataRange().getValues();
-  if (values.length < 2) return [];
+  if (values.length < 2) { __tableCache[name] = []; return []; }
   var headers = values[0].map(String);
   var out = [];
   for (var r = 1; r < values.length; r++) {
@@ -273,7 +303,8 @@ function readTable(name) {
     }
     out.push(obj);
   }
-  return out;
+  __tableCache[name] = out;
+  return out.slice();
 }
 
 function normaliseCell(v) {
@@ -291,6 +322,7 @@ function appendObject(name, obj) {
     return obj[h] !== undefined && obj[h] !== null ? obj[h] : '';
   });
   sh.appendRow(row);
+  invalidateTableCache(name);
   return obj;
 }
 
@@ -304,22 +336,13 @@ function appendObjects(name, objs) {
     });
   });
   sh.getRange(sh.getLastRow() + 1, 1, rows.length, headers.length).setValues(rows);
+  invalidateTableCache(name);
 }
 
 function findById(name, idField, id) {
-  var sh = getSheet(name);
-  if (!sh) return null;
-  var values = sh.getDataRange().getValues();
-  if (values.length < 2) return null;
-  var headers = values[0].map(String);
-  var idCol = headers.indexOf(idField);
-  if (idCol < 0) return null;
-  for (var r = 1; r < values.length; r++) {
-    if (String(values[r][idCol]) === String(id)) {
-      var obj = {};
-      for (var c = 0; c < headers.length; c++) obj[headers[c]] = normaliseCell(values[r][c]);
-      return obj;
-    }
+  var rows = readTable(name);
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i][idField]) === String(id)) return rows[i];
   }
   return null;
 }
@@ -339,6 +362,7 @@ function updateObjectById(name, idField, id, patch) {
         if (c >= 0) values[r][c] = patch[key] === null || patch[key] === undefined ? '' : patch[key];
       }
       sh.getRange(r + 1, 1, 1, headers.length).setValues([values[r]]);
+      invalidateTableCache(name);
       return true;
     }
   }
@@ -587,10 +611,14 @@ function requireSession(token) {
     throwErr('UNAUTHORIZED', 'Account is no longer active.');
   }
 
-  // Touch last-seen (best effort; failure must not break the request).
-  try {
-    updateObjectById('Sessions', 'SessionID', token, { LastSeen: new Date().toISOString() });
-  } catch (ignored) {}
+  // Touch last-seen at most once every 5 minutes. Writing the Sessions sheet on
+  // every request was a needless full-sheet write and a real slowdown.
+  var lastSeen = new Date(session.LastSeen).getTime();
+  if (!lastSeen || (new Date().getTime() - lastSeen) > 5 * 60 * 1000) {
+    try {
+      updateObjectById('Sessions', 'SessionID', token, { LastSeen: new Date().toISOString() });
+    } catch (ignored) {}
+  }
 
   return {
     token: token,
@@ -646,6 +674,7 @@ function removeSession(token) {
   for (var r = 1; r < values.length; r++) {
     if (values[r][0] === token) {
       sh.deleteRow(r + 1);
+      invalidateTableCache('Sessions');
       return true;
     }
   }
@@ -658,10 +687,12 @@ function cleanupExpiredSessions() {
     if (!sh) return;
     var now = new Date().getTime();
     var values = sh.getDataRange().getValues();
+    var removed = false;
     for (var r = values.length - 1; r >= 1; r--) {
       var exp = new Date(values[r][4]).getTime();
-      if (!exp || exp < now) sh.deleteRow(r + 1);
+      if (!exp || exp < now) { sh.deleteRow(r + 1); removed = true; }
     }
+    if (removed) invalidateTableCache('Sessions');
   } catch (ignored) {}
 }
 
@@ -707,6 +738,15 @@ function byId(rows, field, id) {
     if (String(rows[i][field]) === String(id)) return rows[i];
   }
   return null;
+}
+
+/** Build an id -> row lookup so hot loops avoid O(n) searches per record. */
+function indexBy(rows, field) {
+  var map = {};
+  (rows || []).forEach(function (row) {
+    map[String(row[field])] = row;
+  });
+  return map;
 }
 
 function activeOnly(rows) {
@@ -1030,24 +1070,38 @@ function saveAttendance(session, payload) {
  * Returns { counts, ids } where ids maps studentId -> AttendanceID.
  */
 function applyAttendanceRecords(session, assignment, date, sessionName, records) {
-  var existing = readTable('Attendance');
-  var existingMap = {};
-  existing.forEach(function (r) {
-    existingMap[attendanceKey(r.StudentID, r.SubjectID, r.ClassID, r.AttendanceDate, r.Session)] = r;
-  });
+  var sh = getSheet('Attendance');
+  if (!sh) throwErr('NO_SHEET', 'Sheet not found: Attendance');
+  var headers = getHeaders(sh);
+  var col = {};
+  headers.forEach(function (h, i) { col[h] = i; });
+
+  // Read the sheet ONCE and update all changed rows in a single write.
+  // The old code called updateObjectById per record, which re-read the whole
+  // sheet for every change — very slow when a lecturer corrects many rows.
+  var values = sh.getDataRange().getValues();
+  var indexByKey = {};
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var k = attendanceKey(row[col.StudentID], row[col.SubjectID], row[col.ClassID], row[col.AttendanceDate], row[col.Session]);
+    indexByKey[k] = r;
+  }
 
   var newRows = [];
+  var newByKey = {};
   var auditRows = [];
   var now = nowIso();
   var counts = { created: 0, updated: 0, unchanged: 0 };
   var ids = {};
+  var touched = [];
 
   records.forEach(function (rec) {
     var key = attendanceKey(rec.studentId, assignment.SubjectID, assignment.ClassID, date, sessionName);
-    var prev = existingMap[key];
     var notes = clean(rec.notes);
-    if (!prev) {
-      var row = {
+    var rIdx = indexByKey[key];
+
+    if (rIdx === undefined && !newByKey[key]) {
+      var rowObj = {
         AttendanceID: newId('ATT'),
         MajorID: assignment.MajorID,
         YearID: assignment.YearID,
@@ -1065,26 +1119,47 @@ function applyAttendanceRecords(session, assignment, date, sessionName, records)
         CreatedAt: now,
         UpdatedAt: now
       };
-      newRows.push(row);
-      existingMap[key] = row;
-      ids[String(rec.studentId)] = row.AttendanceID;
+      var arr = headers.map(function (h) {
+        return rowObj[h] !== undefined && rowObj[h] !== null ? rowObj[h] : '';
+      });
+      newRows.push(arr);
+      newByKey[key] = arr;
+      ids[String(rec.studentId)] = rowObj.AttendanceID;
       counts.created++;
-      auditRows.push(auditRow(row.AttendanceID, 'CREATE', '', rec.status, '', notes, session.userId, '', now));
-    } else {
-      ids[String(rec.studentId)] = prev.AttendanceID;
-      if (prev.Status !== rec.status || clean(prev.Notes) !== notes) {
-        auditRows.push(auditRow(prev.AttendanceID, 'UPDATE', prev.Status, rec.status, prev.Notes, notes, session.userId, clean(rec.reason), now));
-        updateObjectById('Attendance', 'AttendanceID', prev.AttendanceID, {
-          Status: rec.status, Notes: notes, UpdatedAt: now, RecordedBy: session.userId
-        });
-        counts.updated++;
-      } else {
-        counts.unchanged++;
-      }
+      auditRows.push(auditRow(rowObj.AttendanceID, 'CREATE', '', rec.status, '', notes, session.userId, '', now));
+      return;
     }
+
+    var target = rIdx !== undefined ? values[rIdx] : newByKey[key];
+    var prevStatus = target[col.Status];
+    var prevNotes = target[col.Notes];
+    ids[String(rec.studentId)] = target[col.AttendanceID];
+
+    if (String(prevStatus) === String(rec.status) && clean(prevNotes) === notes) {
+      counts.unchanged++;
+      return;
+    }
+    if (rIdx !== undefined) touched.push(rIdx);
+    target[col.Status] = rec.status;
+    target[col.Notes] = notes;
+    target[col.UpdatedAt] = now;
+    target[col.RecordedBy] = session.userId;
+    auditRows.push(auditRow(target[col.AttendanceID], 'UPDATE', prevStatus, rec.status, prevNotes, notes, session.userId, clean(rec.reason), now));
+    counts.updated++;
   });
 
-  if (newRows.length) appendObjects('Attendance', newRows);
+  if (touched.length) {
+    touched.sort(function (a, b) { return a - b; });
+    var first = touched[0];
+    var last = touched[touched.length - 1];
+    var block = values.slice(first, last + 1);
+    sh.getRange(first + 1, 1, block.length, headers.length).setValues(block);
+    invalidateTableCache('Attendance');
+  }
+  if (newRows.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, newRows.length, headers.length).setValues(newRows);
+    invalidateTableCache('Attendance');
+  }
   if (auditRows.length) appendObjects('AttendanceAuditLog', auditRows);
 
   return { counts: counts, ids: ids };
@@ -1158,44 +1233,74 @@ function getAttendanceHistory(session, payload) {
   if (payload.from) records = records.filter(function (r) { return toDateStr(r.AttendanceDate) >= toDateStr(payload.from); });
   if (payload.to) records = records.filter(function (r) { return toDateStr(r.AttendanceDate) <= toDateStr(payload.to); });
 
-  records.sort(function (a, b) {
-    var da = toDateStr(a.AttendanceDate), db = toDateStr(b.AttendanceDate);
-    if (da !== db) return db.localeCompare(da);
-    return String(b.CreatedAt).localeCompare(String(a.CreatedAt));
+  // Precompute the sort keys once instead of re-parsing dates in every
+  // comparison (O(n) instead of O(n log n) date conversions).
+  var keyed = records.map(function (r) {
+    return { r: r, d: toDateStr(r.AttendanceDate), c: String(r.CreatedAt) };
   });
-
-  var students = readTable('Students');
-  var subjects = readTable('Subjects');
-  var classes = readTable('Classes');
-  var lecturers = readTable('Lecturers');
-
-  var enriched = records.map(function (r) {
-    var stu = byId(students, 'StudentID', r.StudentID);
-    var sub = byId(subjects, 'SubjectID', r.SubjectID);
-    var cls = byId(classes, 'ClassID', r.ClassID);
-    var lec = byId(lecturers, 'LecturerID', r.LecturerID);
-    return {
-      attendanceId: r.AttendanceID,
-      attendanceDate: toDateStr(r.AttendanceDate),
-      session: r.Session || 'Regular',
-      status: r.Status,
-      notes: r.Notes,
-      studentId: r.StudentID,
-      studentCode: stu ? stu.StudentCode : '',
-      studentName: stu ? stu.FullName : '',
-      subjectId: r.SubjectID,
-      subjectName: sub ? sub.SubjectName : '',
-      subjectCode: sub ? sub.SubjectCode : '',
-      classId: r.ClassID,
-      className: cls ? cls.ClassName : '',
-      lecturerName: lec ? lec.FullName : '',
-      updatedAt: r.UpdatedAt
-    };
+  keyed.sort(function (a, b) {
+    if (a.d !== b.d) return b.d.localeCompare(a.d);
+    return b.c.localeCompare(a.c);
   });
+  records = keyed.map(function (k) { return k.r; });
 
-  var limit = parseInt(payload.limit, 10);
-  if (limit > 0) enriched = enriched.slice(0, limit);
-  return { records: enriched, total: enriched.length };
+  var total = records.length;
+  var all = payload.all === true || payload.all === 'true';
+  var pageSize = parseInt(payload.pageSize, 10);
+  if (!(pageSize > 0)) pageSize = parseInt(payload.limit, 10);
+  if (!(pageSize > 0)) pageSize = 22;
+  pageSize = Math.min(pageSize, 200);
+  var page = parseInt(payload.page, 10);
+  if (!(page > 0)) page = 1;
+  var totalPages = all ? 1 : Math.max(1, Math.ceil(total / pageSize));
+  if (page > totalPages) page = totalPages;
+
+  var pageRecords = all
+    ? records
+    : records.slice((page - 1) * pageSize, (page - 1) * pageSize + pageSize);
+
+  // Enrich only the rows being returned, not the whole table.
+  var paged = [];
+  if (pageRecords.length) {
+    var studentMap = indexBy(readTable('Students'), 'StudentID');
+    var subjectMap = indexBy(readTable('Subjects'), 'SubjectID');
+    var classMap = indexBy(readTable('Classes'), 'ClassID');
+    var lecturerMap = indexBy(readTable('Lecturers'), 'LecturerID');
+
+    paged = pageRecords.map(function (r) {
+      var stu = studentMap[String(r.StudentID)];
+      var sub = subjectMap[String(r.SubjectID)];
+      var cls = classMap[String(r.ClassID)];
+      var lec = lecturerMap[String(r.LecturerID)];
+      return {
+        attendanceId: r.AttendanceID,
+        attendanceDate: toDateStr(r.AttendanceDate),
+        session: r.Session || 'Regular',
+        status: r.Status,
+        notes: r.Notes,
+        studentId: r.StudentID,
+        studentCode: stu ? stu.StudentCode : '',
+        studentName: stu ? stu.FullName : '',
+        subjectId: r.SubjectID,
+        subjectName: sub ? sub.SubjectName : '',
+        subjectCode: sub ? sub.SubjectCode : '',
+        classId: r.ClassID,
+        className: cls ? cls.ClassName : '',
+        lecturerName: lec ? lec.FullName : '',
+        updatedAt: r.UpdatedAt
+      };
+    });
+  }
+
+  return {
+    records: paged,
+    total: total,
+    page: all ? 1 : page,
+    pageSize: all ? total : pageSize,
+    totalPages: totalPages,
+    hasPrev: !all && page > 1,
+    hasNext: !all && page < totalPages
+  };
 }
 
 /**
@@ -1231,6 +1336,46 @@ function checkinExpired(expiresAt) {
   return !t || t <= new Date().getTime();
 }
 
+function normaliseCheckinTtl(minutes) {
+  var ttl = parseInt(minutes, 10);
+  var options = CONFIG.CHECKIN_TTL_OPTIONS || [CONFIG.CHECKIN_TTL_MINUTES];
+  if (options.indexOf(ttl) === -1) ttl = CONFIG.CHECKIN_TTL_MINUTES;
+  return ttl;
+}
+
+function checkinTtlOf(row) {
+  var created = new Date(row.CreatedAt).getTime();
+  var expires = new Date(row.ExpiresAt).getTime();
+  if (!created || !expires || expires <= created) return CONFIG.CHECKIN_TTL_MINUTES;
+  return Math.max(1, Math.round((expires - created) / 60000));
+}
+
+function clockSeconds(value) {
+  var parts = String(value || '').split(':');
+  var h = parseInt(parts[0], 10);
+  var m = parseInt(parts[1], 10);
+  var s = parseInt(parts[2] || 0, 10);
+  if (!isFinite(h) || !isFinite(m) || !isFinite(s)) return 0;
+  return h * 3600 + m * 60 + s;
+}
+
+/**
+ * Evening sessions start at 17:30. A scan through 17:45 is on time; after that
+ * the student is Late by the number of whole minutes since 17:30.
+ */
+function checkinLateMinutes(sessionName, when) {
+  if (!/evening/i.test(clean(sessionName))) return 0;
+  var date = when instanceof Date ? when : new Date(when);
+  if (!date || isNaN(date.getTime())) return 0;
+
+  var raw = Utilities.formatDate(date, Session.getScriptTimeZone(), 'HH:mm:ss');
+  var scanned = clockSeconds(raw);
+  var start = clockSeconds(CONFIG.EVENING_START_TIME);
+  var grace = (parseInt(CONFIG.EVENING_GRACE_MINUTES, 10) || 0) * 60;
+  if (scanned <= start + grace) return 0;
+  return Math.floor((scanned - start) / 60);
+}
+
 function lazyExpireCheckin(row) {
   if (row && row.Status === 'Open' && checkinExpired(row.ExpiresAt)) {
     var now = nowIso();
@@ -1253,6 +1398,7 @@ function checkinSessionView(row, includeSecret) {
     session: clean(row.Session) || 'Regular',
     status: row.Status,
     expiresAt: row.ExpiresAt,
+    ttlMinutes: checkinTtlOf(row),
     createdAt: row.CreatedAt,
     closedAt: row.ClosedAt || '',
     majorId: row.MajorID,
@@ -1351,14 +1497,17 @@ function latestCheckinRequest(checkinSessionId, studentId) {
   return rows[0];
 }
 
-function checkinRequestView(r) {
+function checkinRequestView(r, sessionName) {
+  var lateMinutes = checkinLateMinutes(sessionName, r.RequestedAt);
   return {
     requestId: r.RequestID,
     status: r.Status,
     requestedAt: r.RequestedAt,
     decidedAt: r.DecidedAt || '',
     attendanceId: r.AttendanceID || '',
-    note: r.Note || ''
+    note: r.Note || '',
+    lateMinutes: lateMinutes,
+    suggestedStatus: lateMinutes > 0 ? 'Late' : 'Present'
   };
 }
 
@@ -1372,8 +1521,7 @@ function startCheckin(session, payload) {
 
   var date = toDateStr(payload.date) || todayStr();
   var sessionName = clean(payload.session) || 'Regular';
-  var ttl = parseInt(payload.ttlMinutes, 10);
-  if (!(ttl > 0)) ttl = CONFIG.CHECKIN_TTL_MINUTES;
+  var ttl = normaliseCheckinTtl(payload.ttlMinutes);
 
   return withLock(function () {
     var rows = readTable('CheckinSessions');
@@ -1396,6 +1544,13 @@ function startCheckin(session, payload) {
     });
 
     if (existing && !payload.force) {
+      if (ttl !== checkinTtlOf(existing)) {
+        var refreshed = new Date(Date.now() + ttl * 60000).toISOString();
+        updateObjectById('CheckinSessions', 'CheckinSessionID', existing.CheckinSessionID, {
+          ExpiresAt: refreshed
+        });
+        existing.ExpiresAt = refreshed;
+      }
       var resumed = checkinSessionView(existing, true);
       resumed.resumed = true;
       return resumed;
@@ -1460,7 +1615,7 @@ function getCheckinSession(session, payload) {
       studentCode: student.StudentCode,
       fullName: student.FullName
     },
-    request: request ? checkinRequestView(request) : null,
+    request: request ? checkinRequestView(request, row.Session) : null,
     alreadyRecorded: !!recorded
   };
 }
@@ -1482,15 +1637,31 @@ function submitCheckin(session, payload) {
   return withLock(function () {
     var latest = latestCheckinRequest(row.CheckinSessionID, student.StudentID);
     if (latest && latest.Status === 'Approved') {
-      return { status: 'Approved', requestId: latest.RequestID, attendanceId: latest.AttendanceID || '' };
+      var approvedLate = checkinLateMinutes(row.Session, latest.RequestedAt);
+      return {
+        status: 'Approved',
+        requestId: latest.RequestID,
+        attendanceId: latest.AttendanceID || '',
+        lateMinutes: approvedLate,
+        suggestedStatus: approvedLate > 0 ? 'Late' : 'Present'
+      };
     }
     if (latest && latest.Status === 'Pending') {
-      return { status: 'Pending', requestId: latest.RequestID, requestedAt: latest.RequestedAt };
+      var pendingLate = checkinLateMinutes(row.Session, latest.RequestedAt);
+      return {
+        status: 'Pending',
+        requestId: latest.RequestID,
+        requestedAt: latest.RequestedAt,
+        lateMinutes: pendingLate,
+        suggestedStatus: pendingLate > 0 ? 'Late' : 'Present'
+      };
     }
     if (latest && latest.Status === 'Rejected') {
       throwErr('CHECKIN_REJECTED', 'Your check-in was rejected by the lecturer.');
     }
 
+    var now = nowIso();
+    var lateMinutes = checkinLateMinutes(row.Session, now);
     var recorded = findAttendanceForCheckin(assignment, student.StudentID, row.AttendanceDate, row.Session);
     if (recorded) {
       var linked = {
@@ -1499,14 +1670,20 @@ function submitCheckin(session, payload) {
         AssignmentID: assignment.AssignmentID,
         StudentID: student.StudentID,
         Status: 'Approved',
-        RequestedAt: nowIso(),
+        RequestedAt: now,
         DecidedBy: '',
-        DecidedAt: nowIso(),
+        DecidedAt: now,
         AttendanceID: recorded.AttendanceID,
         Note: 'Already recorded'
       };
       appendObject('CheckinRequests', linked);
-      return { status: 'AlreadyRecorded', requestId: linked.RequestID, attendanceId: recorded.AttendanceID };
+      return {
+        status: 'AlreadyRecorded',
+        requestId: linked.RequestID,
+        attendanceId: recorded.AttendanceID,
+        lateMinutes: lateMinutes,
+        suggestedStatus: lateMinutes > 0 ? 'Late' : 'Present'
+      };
     }
 
     var req = {
@@ -1515,14 +1692,20 @@ function submitCheckin(session, payload) {
       AssignmentID: assignment.AssignmentID,
       StudentID: student.StudentID,
       Status: 'Pending',
-      RequestedAt: nowIso(),
+      RequestedAt: now,
       DecidedBy: '',
       DecidedAt: '',
       AttendanceID: '',
       Note: clean(payload.note)
     };
     appendObject('CheckinRequests', req);
-    return { status: 'Pending', requestId: req.RequestID, requestedAt: req.RequestedAt };
+    return {
+      status: 'Pending',
+      requestId: req.RequestID,
+      requestedAt: req.RequestedAt,
+      lateMinutes: lateMinutes,
+      suggestedStatus: lateMinutes > 0 ? 'Late' : 'Present'
+    };
   });
 }
 
@@ -1548,6 +1731,7 @@ function getCheckinRequests(session, payload) {
     var st = studentMap[String(r.StudentID)] || {};
     var key = String(r.Status || '').toLowerCase();
     if (summary[key] !== undefined) summary[key]++;
+    var lateMinutes = checkinLateMinutes(row.Session, r.RequestedAt);
     return {
       requestId: r.RequestID,
       status: r.Status,
@@ -1555,6 +1739,8 @@ function getCheckinRequests(session, payload) {
       decidedAt: r.DecidedAt || '',
       attendanceId: r.AttendanceID || '',
       note: r.Note || '',
+      lateMinutes: lateMinutes,
+      suggestedStatus: lateMinutes > 0 ? 'Late' : 'Present',
       studentId: r.StudentID,
       studentCode: st.StudentCode || '',
       studentName: st.FullName || ''
@@ -1593,10 +1779,11 @@ function decideCheckin(session, payload) {
     throwErr('VALIDATION', 'Decision must be approve or reject.');
   }
 
-  var approvedStatus = clean(payload.status) || 'Present';
-  if (decision === 'approve' && approvedStatus !== 'Present' && approvedStatus !== 'Late') {
+  var requestedStatus = clean(payload.status);
+  if (decision === 'approve' && requestedStatus && requestedStatus !== 'Present' && requestedStatus !== 'Late') {
     throwErr('VALIDATION', 'Approved status must be Present or Late.');
   }
+  var sessionName = clean(checkin.Session) || 'Regular';
 
   return withLock(function () {
     var fresh = findById('CheckinRequests', 'RequestID', request.RequestID);
@@ -1610,6 +1797,8 @@ function decideCheckin(session, payload) {
     }
 
     var now = nowIso();
+    var lateMinutes = checkinLateMinutes(sessionName, fresh.RequestedAt);
+    var suggestedStatus = lateMinutes > 0 ? 'Late' : 'Present';
     if (decision === 'reject') {
       updateObjectById('CheckinRequests', 'RequestID', fresh.RequestID, {
         Status: 'Rejected',
@@ -1617,11 +1806,17 @@ function decideCheckin(session, payload) {
         DecidedAt: now,
         Note: clean(payload.reason) || clean(fresh.Note)
       });
-      return { updated: true, requestId: fresh.RequestID, status: 'Rejected' };
+      return {
+        updated: true,
+        requestId: fresh.RequestID,
+        status: 'Rejected',
+        lateMinutes: lateMinutes,
+        suggestedStatus: suggestedStatus
+      };
     }
 
+    var approvedStatus = requestedStatus || suggestedStatus;
     var date = toDateStr(checkin.AttendanceDate);
-    var sessionName = clean(checkin.Session) || 'Regular';
     var existing = findAttendanceForCheckin(assignment, fresh.StudentID, date, sessionName);
     if (existing) {
       updateObjectById('CheckinRequests', 'RequestID', fresh.RequestID, {
@@ -1638,14 +1833,21 @@ function decideCheckin(session, payload) {
         attendanceId: existing.AttendanceID,
         created: 0,
         updatedRows: 0,
-        unchanged: 1
+        unchanged: 1,
+        lateMinutes: lateMinutes,
+        suggestedStatus: suggestedStatus
       };
     }
+
+    var qrNote = approvedStatus === 'Late' && lateMinutes > 0
+      ? 'QR check-in - ' + lateMinutes + ' min late'
+      : 'QR check-in';
+    if (clean(fresh.Note)) qrNote += ' - ' + clean(fresh.Note);
 
     var result = applyAttendanceRecords(session, assignment, date, sessionName, [{
       studentId: fresh.StudentID,
       status: approvedStatus,
-      notes: 'QR check-in'
+      notes: qrNote
     }]);
     var attendanceId = result.ids[String(fresh.StudentID)] || '';
 
@@ -1664,8 +1866,37 @@ function decideCheckin(session, payload) {
       attendanceId: attendanceId,
       created: result.counts.created,
       updatedRows: result.counts.updated,
-      unchanged: result.counts.unchanged
+      unchanged: result.counts.unchanged,
+      lateMinutes: lateMinutes,
+      suggestedStatus: suggestedStatus
     };
+  });
+}
+
+/**
+ * Lecturer/Admin: change the scan window of an open session.
+ */
+function updateCheckinDuration(session, payload) {
+  payload = payload || {};
+  var row = findById('CheckinSessions', 'CheckinSessionID', payload.checkinSessionId);
+  if (!row) throwErr('NOT_FOUND', 'Check-in session not found.');
+  var assignment = getAssignment(row.AssignmentID);
+  assertAssignmentAccess(session, assignment);
+  var ttl = normaliseCheckinTtl(payload.ttlMinutes);
+
+  return withLock(function () {
+    var fresh = findById('CheckinSessions', 'CheckinSessionID', row.CheckinSessionID);
+    if (!fresh) throwErr('NOT_FOUND', 'Check-in session not found.');
+    fresh = lazyExpireCheckin(fresh);
+    if (fresh.Status !== 'Open') {
+      throwErr('CHECKIN_CLOSED', 'This check-in session is closed or has expired.');
+    }
+    var expiresAt = new Date(Date.now() + ttl * 60000).toISOString();
+    updateObjectById('CheckinSessions', 'CheckinSessionID', fresh.CheckinSessionID, {
+      ExpiresAt: expiresAt
+    });
+    fresh.ExpiresAt = expiresAt;
+    return checkinSessionView(fresh, true);
   });
 }
 
@@ -2324,6 +2555,7 @@ function doPost(e) {
 }
 
 function handleRequest(e) {
+  resetTableCache();
   try {
     var req = parseRequest(e);
     var data = route(req);
@@ -2372,6 +2604,7 @@ var ROUTES = {
   submitCheckin: { roles: ['Student'], handler: function (s, p) { return submitCheckin(s, p); } },
   getCheckinRequests: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return getCheckinRequests(s, p); } },
   decideCheckin: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return decideCheckin(s, p); } },
+  updateCheckinDuration: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return updateCheckinDuration(s, p); } },
   closeCheckin: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return closeCheckin(s, p); } },
 
   // Dashboard

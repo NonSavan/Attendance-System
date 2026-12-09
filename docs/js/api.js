@@ -137,6 +137,7 @@ export const api = {
   submitCheckin: (p) => call('submitCheckin', p),
   getCheckinRequests: (p) => call('getCheckinRequests', p),
   decideCheckin: (p) => call('decideCheckin', p),
+  updateCheckinDuration: (p) => call('updateCheckinDuration', p),
   closeCheckin: (p) => call('closeCheckin', p),
 
   adminList: (entity, filters) => call('adminList', { entity, filters }),

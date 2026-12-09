@@ -82,10 +82,14 @@ function requireSession(token) {
     throwErr('UNAUTHORIZED', 'Account is no longer active.');
   }
 
-  // Touch last-seen (best effort; failure must not break the request).
-  try {
-    updateObjectById('Sessions', 'SessionID', token, { LastSeen: new Date().toISOString() });
-  } catch (ignored) {}
+  // Touch last-seen at most once every 5 minutes. Writing the Sessions sheet on
+  // every request was a needless full-sheet write and a real slowdown.
+  var lastSeen = new Date(session.LastSeen).getTime();
+  if (!lastSeen || (new Date().getTime() - lastSeen) > 5 * 60 * 1000) {
+    try {
+      updateObjectById('Sessions', 'SessionID', token, { LastSeen: new Date().toISOString() });
+    } catch (ignored) {}
+  }
 
   return {
     token: token,
@@ -141,6 +145,7 @@ function removeSession(token) {
   for (var r = 1; r < values.length; r++) {
     if (values[r][0] === token) {
       sh.deleteRow(r + 1);
+      invalidateTableCache('Sessions');
       return true;
     }
   }
@@ -153,10 +158,12 @@ function cleanupExpiredSessions() {
     if (!sh) return;
     var now = new Date().getTime();
     var values = sh.getDataRange().getValues();
+    var removed = false;
     for (var r = values.length - 1; r >= 1; r--) {
       var exp = new Date(values[r][4]).getTime();
-      if (!exp || exp < now) sh.deleteRow(r + 1);
+      if (!exp || exp < now) { sh.deleteRow(r + 1); removed = true; }
     }
+    if (removed) invalidateTableCache('Sessions');
   } catch (ignored) {}
 }
 

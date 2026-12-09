@@ -135,24 +135,38 @@ function saveAttendance(session, payload) {
  * Returns { counts, ids } where ids maps studentId -> AttendanceID.
  */
 function applyAttendanceRecords(session, assignment, date, sessionName, records) {
-  var existing = readTable('Attendance');
-  var existingMap = {};
-  existing.forEach(function (r) {
-    existingMap[attendanceKey(r.StudentID, r.SubjectID, r.ClassID, r.AttendanceDate, r.Session)] = r;
-  });
+  var sh = getSheet('Attendance');
+  if (!sh) throwErr('NO_SHEET', 'Sheet not found: Attendance');
+  var headers = getHeaders(sh);
+  var col = {};
+  headers.forEach(function (h, i) { col[h] = i; });
+
+  // Read the sheet ONCE and update all changed rows in a single write.
+  // The old code called updateObjectById per record, which re-read the whole
+  // sheet for every change — very slow when a lecturer corrects many rows.
+  var values = sh.getDataRange().getValues();
+  var indexByKey = {};
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var k = attendanceKey(row[col.StudentID], row[col.SubjectID], row[col.ClassID], row[col.AttendanceDate], row[col.Session]);
+    indexByKey[k] = r;
+  }
 
   var newRows = [];
+  var newByKey = {};
   var auditRows = [];
   var now = nowIso();
   var counts = { created: 0, updated: 0, unchanged: 0 };
   var ids = {};
+  var touched = [];
 
   records.forEach(function (rec) {
     var key = attendanceKey(rec.studentId, assignment.SubjectID, assignment.ClassID, date, sessionName);
-    var prev = existingMap[key];
     var notes = clean(rec.notes);
-    if (!prev) {
-      var row = {
+    var rIdx = indexByKey[key];
+
+    if (rIdx === undefined && !newByKey[key]) {
+      var rowObj = {
         AttendanceID: newId('ATT'),
         MajorID: assignment.MajorID,
         YearID: assignment.YearID,
@@ -170,26 +184,47 @@ function applyAttendanceRecords(session, assignment, date, sessionName, records)
         CreatedAt: now,
         UpdatedAt: now
       };
-      newRows.push(row);
-      existingMap[key] = row;
-      ids[String(rec.studentId)] = row.AttendanceID;
+      var arr = headers.map(function (h) {
+        return rowObj[h] !== undefined && rowObj[h] !== null ? rowObj[h] : '';
+      });
+      newRows.push(arr);
+      newByKey[key] = arr;
+      ids[String(rec.studentId)] = rowObj.AttendanceID;
       counts.created++;
-      auditRows.push(auditRow(row.AttendanceID, 'CREATE', '', rec.status, '', notes, session.userId, '', now));
-    } else {
-      ids[String(rec.studentId)] = prev.AttendanceID;
-      if (prev.Status !== rec.status || clean(prev.Notes) !== notes) {
-        auditRows.push(auditRow(prev.AttendanceID, 'UPDATE', prev.Status, rec.status, prev.Notes, notes, session.userId, clean(rec.reason), now));
-        updateObjectById('Attendance', 'AttendanceID', prev.AttendanceID, {
-          Status: rec.status, Notes: notes, UpdatedAt: now, RecordedBy: session.userId
-        });
-        counts.updated++;
-      } else {
-        counts.unchanged++;
-      }
+      auditRows.push(auditRow(rowObj.AttendanceID, 'CREATE', '', rec.status, '', notes, session.userId, '', now));
+      return;
     }
+
+    var target = rIdx !== undefined ? values[rIdx] : newByKey[key];
+    var prevStatus = target[col.Status];
+    var prevNotes = target[col.Notes];
+    ids[String(rec.studentId)] = target[col.AttendanceID];
+
+    if (String(prevStatus) === String(rec.status) && clean(prevNotes) === notes) {
+      counts.unchanged++;
+      return;
+    }
+    if (rIdx !== undefined) touched.push(rIdx);
+    target[col.Status] = rec.status;
+    target[col.Notes] = notes;
+    target[col.UpdatedAt] = now;
+    target[col.RecordedBy] = session.userId;
+    auditRows.push(auditRow(target[col.AttendanceID], 'UPDATE', prevStatus, rec.status, prevNotes, notes, session.userId, clean(rec.reason), now));
+    counts.updated++;
   });
 
-  if (newRows.length) appendObjects('Attendance', newRows);
+  if (touched.length) {
+    touched.sort(function (a, b) { return a - b; });
+    var first = touched[0];
+    var last = touched[touched.length - 1];
+    var block = values.slice(first, last + 1);
+    sh.getRange(first + 1, 1, block.length, headers.length).setValues(block);
+    invalidateTableCache('Attendance');
+  }
+  if (newRows.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, newRows.length, headers.length).setValues(newRows);
+    invalidateTableCache('Attendance');
+  }
   if (auditRows.length) appendObjects('AttendanceAuditLog', auditRows);
 
   return { counts: counts, ids: ids };
@@ -263,44 +298,74 @@ function getAttendanceHistory(session, payload) {
   if (payload.from) records = records.filter(function (r) { return toDateStr(r.AttendanceDate) >= toDateStr(payload.from); });
   if (payload.to) records = records.filter(function (r) { return toDateStr(r.AttendanceDate) <= toDateStr(payload.to); });
 
-  records.sort(function (a, b) {
-    var da = toDateStr(a.AttendanceDate), db = toDateStr(b.AttendanceDate);
-    if (da !== db) return db.localeCompare(da);
-    return String(b.CreatedAt).localeCompare(String(a.CreatedAt));
+  // Precompute the sort keys once instead of re-parsing dates in every
+  // comparison (O(n) instead of O(n log n) date conversions).
+  var keyed = records.map(function (r) {
+    return { r: r, d: toDateStr(r.AttendanceDate), c: String(r.CreatedAt) };
   });
-
-  var students = readTable('Students');
-  var subjects = readTable('Subjects');
-  var classes = readTable('Classes');
-  var lecturers = readTable('Lecturers');
-
-  var enriched = records.map(function (r) {
-    var stu = byId(students, 'StudentID', r.StudentID);
-    var sub = byId(subjects, 'SubjectID', r.SubjectID);
-    var cls = byId(classes, 'ClassID', r.ClassID);
-    var lec = byId(lecturers, 'LecturerID', r.LecturerID);
-    return {
-      attendanceId: r.AttendanceID,
-      attendanceDate: toDateStr(r.AttendanceDate),
-      session: r.Session || 'Regular',
-      status: r.Status,
-      notes: r.Notes,
-      studentId: r.StudentID,
-      studentCode: stu ? stu.StudentCode : '',
-      studentName: stu ? stu.FullName : '',
-      subjectId: r.SubjectID,
-      subjectName: sub ? sub.SubjectName : '',
-      subjectCode: sub ? sub.SubjectCode : '',
-      classId: r.ClassID,
-      className: cls ? cls.ClassName : '',
-      lecturerName: lec ? lec.FullName : '',
-      updatedAt: r.UpdatedAt
-    };
+  keyed.sort(function (a, b) {
+    if (a.d !== b.d) return b.d.localeCompare(a.d);
+    return b.c.localeCompare(a.c);
   });
+  records = keyed.map(function (k) { return k.r; });
 
-  var limit = parseInt(payload.limit, 10);
-  if (limit > 0) enriched = enriched.slice(0, limit);
-  return { records: enriched, total: enriched.length };
+  var total = records.length;
+  var all = payload.all === true || payload.all === 'true';
+  var pageSize = parseInt(payload.pageSize, 10);
+  if (!(pageSize > 0)) pageSize = parseInt(payload.limit, 10);
+  if (!(pageSize > 0)) pageSize = 22;
+  pageSize = Math.min(pageSize, 200);
+  var page = parseInt(payload.page, 10);
+  if (!(page > 0)) page = 1;
+  var totalPages = all ? 1 : Math.max(1, Math.ceil(total / pageSize));
+  if (page > totalPages) page = totalPages;
+
+  var pageRecords = all
+    ? records
+    : records.slice((page - 1) * pageSize, (page - 1) * pageSize + pageSize);
+
+  // Enrich only the rows being returned, not the whole table.
+  var paged = [];
+  if (pageRecords.length) {
+    var studentMap = indexBy(readTable('Students'), 'StudentID');
+    var subjectMap = indexBy(readTable('Subjects'), 'SubjectID');
+    var classMap = indexBy(readTable('Classes'), 'ClassID');
+    var lecturerMap = indexBy(readTable('Lecturers'), 'LecturerID');
+
+    paged = pageRecords.map(function (r) {
+      var stu = studentMap[String(r.StudentID)];
+      var sub = subjectMap[String(r.SubjectID)];
+      var cls = classMap[String(r.ClassID)];
+      var lec = lecturerMap[String(r.LecturerID)];
+      return {
+        attendanceId: r.AttendanceID,
+        attendanceDate: toDateStr(r.AttendanceDate),
+        session: r.Session || 'Regular',
+        status: r.Status,
+        notes: r.Notes,
+        studentId: r.StudentID,
+        studentCode: stu ? stu.StudentCode : '',
+        studentName: stu ? stu.FullName : '',
+        subjectId: r.SubjectID,
+        subjectName: sub ? sub.SubjectName : '',
+        subjectCode: sub ? sub.SubjectCode : '',
+        classId: r.ClassID,
+        className: cls ? cls.ClassName : '',
+        lecturerName: lec ? lec.FullName : '',
+        updatedAt: r.UpdatedAt
+      };
+    });
+  }
+
+  return {
+    records: paged,
+    total: total,
+    page: all ? 1 : page,
+    pageSize: all ? total : pageSize,
+    totalPages: totalPages,
+    hasPrev: !all && page > 1,
+    hasNext: !all && page < totalPages
+  };
 }
 
 /**

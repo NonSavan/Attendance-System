@@ -236,8 +236,13 @@ async function renderRoute() {
   const titleEl = document.getElementById('pageTitle');
   if (titleEl) titleEl.textContent = def.title;
 
-  const view = document.getElementById('view');
-  if (!view) return;
+  // Replace the view node on every route change. Any late response from the
+  // previous page then writes into a detached node instead of overwriting the
+  // page the user is now looking at.
+  const currentView = document.getElementById('view');
+  if (!currentView) return;
+  const view = currentView.cloneNode(false);
+  currentView.replaceWith(view);
 
   const ctx = {
     user,

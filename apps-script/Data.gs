@@ -10,6 +10,15 @@ function byId(rows, field, id) {
   return null;
 }
 
+/** Build an id -> row lookup so hot loops avoid O(n) searches per record. */
+function indexBy(rows, field) {
+  var map = {};
+  (rows || []).forEach(function (row) {
+    map[String(row[field])] = row;
+  });
+  return map;
+}
+
 function activeOnly(rows) {
   return rows.filter(isActive);
 }

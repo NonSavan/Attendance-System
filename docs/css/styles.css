@@ -235,6 +235,17 @@ button { font-family: inherit; }
 .row-actions { text-align: right; white-space: nowrap; }
 .attendance-table td { vertical-align: middle; }
 
+/* ---------- Pagination ---------- */
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
+.pager-btns { display: flex; gap: 6px; }
+.page-btn {
+  min-width: 38px; height: 34px; padding: 0 11px; border-radius: 9px;
+  border: 1px solid #d7deeb; background: #fff; color: #334155;
+  font-size: 15px; font-weight: 700; cursor: pointer; transition: .15s ease;
+}
+.page-btn:hover:not(:disabled) { border-color: #b9c7de; background: #f7f9fc; }
+.page-btn:disabled { opacity: .45; cursor: not-allowed; }
+
 /* ---------- Badges ---------- */
 .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
 .badge-present { background: var(--green-bg); color: #166534; }
@@ -416,6 +427,13 @@ button { font-family: inherit; }
 .qr-panel { display: flex; flex-direction: column; gap: 18px; }
 .qr-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .qr-head h4 { font-size: 16px; margin-bottom: 4px; }
+.qr-controls { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.qr-window-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.qr-window-field select {
+  font-family: inherit; font-size: 13px; font-weight: 600; color: var(--text);
+  background: #fff; border: 1px solid #d7deeb; border-radius: 9px; padding: 6px 10px; outline: none;
+}
+.qr-window-field select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, .14); }
 .qr-body { display: flex; gap: 20px; align-items: center; }
 .qr-image {
   flex: 0 0 auto; padding: 10px; background: #fff;
@@ -448,6 +466,8 @@ button { font-family: inherit; }
 .qr-actions { justify-content: space-between; }
 
 @media (max-width: 640px) {
+  .qr-head { flex-direction: column; }
+  .qr-controls { justify-content: flex-start; }
   .qr-body { flex-direction: column; align-items: stretch; }
   .qr-image { align-self: center; }
   .qr-image img { width: 200px; height: 200px; }

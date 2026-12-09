@@ -16,6 +16,7 @@ function doPost(e) {
 }
 
 function handleRequest(e) {
+  resetTableCache();
   try {
     var req = parseRequest(e);
     var data = route(req);
@@ -64,6 +65,7 @@ var ROUTES = {
   submitCheckin: { roles: ['Student'], handler: function (s, p) { return submitCheckin(s, p); } },
   getCheckinRequests: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return getCheckinRequests(s, p); } },
   decideCheckin: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return decideCheckin(s, p); } },
+  updateCheckinDuration: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return updateCheckinDuration(s, p); } },
   closeCheckin: { roles: ['Admin', 'Lecturer'], handler: function (s, p) { return closeCheckin(s, p); } },
 
   // Dashboard

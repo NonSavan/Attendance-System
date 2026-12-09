@@ -114,6 +114,7 @@ function statusMarkup(data) {
         <div class="state-icon">&#10003;</div>
         <h4>Attendance recorded</h4>
         <p>Your lecturer approved this check-in.</p>
+        ${request.lateMinutes > 0 ? `<p class="muted small">Recorded as <strong>Late (${request.lateMinutes} min)</strong>.</p>` : ''}
       </div>`;
   }
   if (request && request.status === 'Rejected') {
@@ -130,6 +131,7 @@ function statusMarkup(data) {
         <div class="state-icon"><span class="spinner"></span></div>
         <h4>Waiting for approval</h4>
         <p>Your request was sent. Keep this page open — it updates automatically.</p>
+        ${request.lateMinutes > 0 ? `<p class="muted small">You are <strong>${request.lateMinutes} min late</strong> (evening class started 5:30 PM).</p>` : ''}
         <button class="btn btn-ghost" id="refreshStatus">Refresh status</button>
       </div>`;
   }

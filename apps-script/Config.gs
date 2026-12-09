@@ -30,7 +30,13 @@ var CONFIG = {
   // Self check-in: lecturer opens a short-lived session, students scan a QR
   // (or enter the short code) and the lecturer approves each request.
   CHECKIN_TTL_MINUTES: 15,
-  CHECKIN_CODE_LENGTH: 6
+  CHECKIN_TTL_OPTIONS: [15, 30, 60],
+  CHECKIN_CODE_LENGTH: 6,
+
+  // Evening sessions use a fixed 5:30 PM start. Scans up to 15 minutes after
+  // the start are on time; later scans are Late and record minutes from 5:30 PM.
+  EVENING_START_TIME: '17:30',
+  EVENING_GRACE_MINUTES: 15
 };
 
 // Canonical attendance statuses.

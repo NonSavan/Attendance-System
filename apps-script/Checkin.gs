@@ -16,6 +16,46 @@ function checkinExpired(expiresAt) {
   return !t || t <= new Date().getTime();
 }
 
+function normaliseCheckinTtl(minutes) {
+  var ttl = parseInt(minutes, 10);
+  var options = CONFIG.CHECKIN_TTL_OPTIONS || [CONFIG.CHECKIN_TTL_MINUTES];
+  if (options.indexOf(ttl) === -1) ttl = CONFIG.CHECKIN_TTL_MINUTES;
+  return ttl;
+}
+
+function checkinTtlOf(row) {
+  var created = new Date(row.CreatedAt).getTime();
+  var expires = new Date(row.ExpiresAt).getTime();
+  if (!created || !expires || expires <= created) return CONFIG.CHECKIN_TTL_MINUTES;
+  return Math.max(1, Math.round((expires - created) / 60000));
+}
+
+function clockSeconds(value) {
+  var parts = String(value || '').split(':');
+  var h = parseInt(parts[0], 10);
+  var m = parseInt(parts[1], 10);
+  var s = parseInt(parts[2] || 0, 10);
+  if (!isFinite(h) || !isFinite(m) || !isFinite(s)) return 0;
+  return h * 3600 + m * 60 + s;
+}
+
+/**
+ * Evening sessions start at 17:30. A scan through 17:45 is on time; after that
+ * the student is Late by the number of whole minutes since 17:30.
+ */
+function checkinLateMinutes(sessionName, when) {
+  if (!/evening/i.test(clean(sessionName))) return 0;
+  var date = when instanceof Date ? when : new Date(when);
+  if (!date || isNaN(date.getTime())) return 0;
+
+  var raw = Utilities.formatDate(date, Session.getScriptTimeZone(), 'HH:mm:ss');
+  var scanned = clockSeconds(raw);
+  var start = clockSeconds(CONFIG.EVENING_START_TIME);
+  var grace = (parseInt(CONFIG.EVENING_GRACE_MINUTES, 10) || 0) * 60;
+  if (scanned <= start + grace) return 0;
+  return Math.floor((scanned - start) / 60);
+}
+
 function lazyExpireCheckin(row) {
   if (row && row.Status === 'Open' && checkinExpired(row.ExpiresAt)) {
     var now = nowIso();
@@ -38,6 +78,7 @@ function checkinSessionView(row, includeSecret) {
     session: clean(row.Session) || 'Regular',
     status: row.Status,
     expiresAt: row.ExpiresAt,
+    ttlMinutes: checkinTtlOf(row),
     createdAt: row.CreatedAt,
     closedAt: row.ClosedAt || '',
     majorId: row.MajorID,
@@ -136,14 +177,17 @@ function latestCheckinRequest(checkinSessionId, studentId) {
   return rows[0];
 }
 
-function checkinRequestView(r) {
+function checkinRequestView(r, sessionName) {
+  var lateMinutes = checkinLateMinutes(sessionName, r.RequestedAt);
   return {
     requestId: r.RequestID,
     status: r.Status,
     requestedAt: r.RequestedAt,
     decidedAt: r.DecidedAt || '',
     attendanceId: r.AttendanceID || '',
-    note: r.Note || ''
+    note: r.Note || '',
+    lateMinutes: lateMinutes,
+    suggestedStatus: lateMinutes > 0 ? 'Late' : 'Present'
   };
 }
 
@@ -157,8 +201,7 @@ function startCheckin(session, payload) {
 
   var date = toDateStr(payload.date) || todayStr();
   var sessionName = clean(payload.session) || 'Regular';
-  var ttl = parseInt(payload.ttlMinutes, 10);
-  if (!(ttl > 0)) ttl = CONFIG.CHECKIN_TTL_MINUTES;
+  var ttl = normaliseCheckinTtl(payload.ttlMinutes);
 
   return withLock(function () {
     var rows = readTable('CheckinSessions');
@@ -181,6 +224,13 @@ function startCheckin(session, payload) {
     });
 
     if (existing && !payload.force) {
+      if (ttl !== checkinTtlOf(existing)) {
+        var refreshed = new Date(Date.now() + ttl * 60000).toISOString();
+        updateObjectById('CheckinSessions', 'CheckinSessionID', existing.CheckinSessionID, {
+          ExpiresAt: refreshed
+        });
+        existing.ExpiresAt = refreshed;
+      }
       var resumed = checkinSessionView(existing, true);
       resumed.resumed = true;
       return resumed;
@@ -245,7 +295,7 @@ function getCheckinSession(session, payload) {
       studentCode: student.StudentCode,
       fullName: student.FullName
     },
-    request: request ? checkinRequestView(request) : null,
+    request: request ? checkinRequestView(request, row.Session) : null,
     alreadyRecorded: !!recorded
   };
 }
@@ -267,15 +317,31 @@ function submitCheckin(session, payload) {
   return withLock(function () {
     var latest = latestCheckinRequest(row.CheckinSessionID, student.StudentID);
     if (latest && latest.Status === 'Approved') {
-      return { status: 'Approved', requestId: latest.RequestID, attendanceId: latest.AttendanceID || '' };
+      var approvedLate = checkinLateMinutes(row.Session, latest.RequestedAt);
+      return {
+        status: 'Approved',
+        requestId: latest.RequestID,
+        attendanceId: latest.AttendanceID || '',
+        lateMinutes: approvedLate,
+        suggestedStatus: approvedLate > 0 ? 'Late' : 'Present'
+      };
     }
     if (latest && latest.Status === 'Pending') {
-      return { status: 'Pending', requestId: latest.RequestID, requestedAt: latest.RequestedAt };
+      var pendingLate = checkinLateMinutes(row.Session, latest.RequestedAt);
+      return {
+        status: 'Pending',
+        requestId: latest.RequestID,
+        requestedAt: latest.RequestedAt,
+        lateMinutes: pendingLate,
+        suggestedStatus: pendingLate > 0 ? 'Late' : 'Present'
+      };
     }
     if (latest && latest.Status === 'Rejected') {
       throwErr('CHECKIN_REJECTED', 'Your check-in was rejected by the lecturer.');
     }
 
+    var now = nowIso();
+    var lateMinutes = checkinLateMinutes(row.Session, now);
     var recorded = findAttendanceForCheckin(assignment, student.StudentID, row.AttendanceDate, row.Session);
     if (recorded) {
       var linked = {
@@ -284,14 +350,20 @@ function submitCheckin(session, payload) {
         AssignmentID: assignment.AssignmentID,
         StudentID: student.StudentID,
         Status: 'Approved',
-        RequestedAt: nowIso(),
+        RequestedAt: now,
         DecidedBy: '',
-        DecidedAt: nowIso(),
+        DecidedAt: now,
         AttendanceID: recorded.AttendanceID,
         Note: 'Already recorded'
       };
       appendObject('CheckinRequests', linked);
-      return { status: 'AlreadyRecorded', requestId: linked.RequestID, attendanceId: recorded.AttendanceID };
+      return {
+        status: 'AlreadyRecorded',
+        requestId: linked.RequestID,
+        attendanceId: recorded.AttendanceID,
+        lateMinutes: lateMinutes,
+        suggestedStatus: lateMinutes > 0 ? 'Late' : 'Present'
+      };
     }
 
     var req = {
@@ -300,14 +372,20 @@ function submitCheckin(session, payload) {
       AssignmentID: assignment.AssignmentID,
       StudentID: student.StudentID,
       Status: 'Pending',
-      RequestedAt: nowIso(),
+      RequestedAt: now,
       DecidedBy: '',
       DecidedAt: '',
       AttendanceID: '',
       Note: clean(payload.note)
     };
     appendObject('CheckinRequests', req);
-    return { status: 'Pending', requestId: req.RequestID, requestedAt: req.RequestedAt };
+    return {
+      status: 'Pending',
+      requestId: req.RequestID,
+      requestedAt: req.RequestedAt,
+      lateMinutes: lateMinutes,
+      suggestedStatus: lateMinutes > 0 ? 'Late' : 'Present'
+    };
   });
 }
 
@@ -333,6 +411,7 @@ function getCheckinRequests(session, payload) {
     var st = studentMap[String(r.StudentID)] || {};
     var key = String(r.Status || '').toLowerCase();
     if (summary[key] !== undefined) summary[key]++;
+    var lateMinutes = checkinLateMinutes(row.Session, r.RequestedAt);
     return {
       requestId: r.RequestID,
       status: r.Status,
@@ -340,6 +419,8 @@ function getCheckinRequests(session, payload) {
       decidedAt: r.DecidedAt || '',
       attendanceId: r.AttendanceID || '',
       note: r.Note || '',
+      lateMinutes: lateMinutes,
+      suggestedStatus: lateMinutes > 0 ? 'Late' : 'Present',
       studentId: r.StudentID,
       studentCode: st.StudentCode || '',
       studentName: st.FullName || ''
@@ -378,10 +459,11 @@ function decideCheckin(session, payload) {
     throwErr('VALIDATION', 'Decision must be approve or reject.');
   }
 
-  var approvedStatus = clean(payload.status) || 'Present';
-  if (decision === 'approve' && approvedStatus !== 'Present' && approvedStatus !== 'Late') {
+  var requestedStatus = clean(payload.status);
+  if (decision === 'approve' && requestedStatus && requestedStatus !== 'Present' && requestedStatus !== 'Late') {
     throwErr('VALIDATION', 'Approved status must be Present or Late.');
   }
+  var sessionName = clean(checkin.Session) || 'Regular';
 
   return withLock(function () {
     var fresh = findById('CheckinRequests', 'RequestID', request.RequestID);
@@ -395,6 +477,8 @@ function decideCheckin(session, payload) {
     }
 
     var now = nowIso();
+    var lateMinutes = checkinLateMinutes(sessionName, fresh.RequestedAt);
+    var suggestedStatus = lateMinutes > 0 ? 'Late' : 'Present';
     if (decision === 'reject') {
       updateObjectById('CheckinRequests', 'RequestID', fresh.RequestID, {
         Status: 'Rejected',
@@ -402,11 +486,17 @@ function decideCheckin(session, payload) {
         DecidedAt: now,
         Note: clean(payload.reason) || clean(fresh.Note)
       });
-      return { updated: true, requestId: fresh.RequestID, status: 'Rejected' };
+      return {
+        updated: true,
+        requestId: fresh.RequestID,
+        status: 'Rejected',
+        lateMinutes: lateMinutes,
+        suggestedStatus: suggestedStatus
+      };
     }
 
+    var approvedStatus = requestedStatus || suggestedStatus;
     var date = toDateStr(checkin.AttendanceDate);
-    var sessionName = clean(checkin.Session) || 'Regular';
     var existing = findAttendanceForCheckin(assignment, fresh.StudentID, date, sessionName);
     if (existing) {
       updateObjectById('CheckinRequests', 'RequestID', fresh.RequestID, {
@@ -423,14 +513,21 @@ function decideCheckin(session, payload) {
         attendanceId: existing.AttendanceID,
         created: 0,
         updatedRows: 0,
-        unchanged: 1
+        unchanged: 1,
+        lateMinutes: lateMinutes,
+        suggestedStatus: suggestedStatus
       };
     }
+
+    var qrNote = approvedStatus === 'Late' && lateMinutes > 0
+      ? 'QR check-in - ' + lateMinutes + ' min late'
+      : 'QR check-in';
+    if (clean(fresh.Note)) qrNote += ' - ' + clean(fresh.Note);
 
     var result = applyAttendanceRecords(session, assignment, date, sessionName, [{
       studentId: fresh.StudentID,
       status: approvedStatus,
-      notes: 'QR check-in'
+      notes: qrNote
     }]);
     var attendanceId = result.ids[String(fresh.StudentID)] || '';
 
@@ -449,8 +546,37 @@ function decideCheckin(session, payload) {
       attendanceId: attendanceId,
       created: result.counts.created,
       updatedRows: result.counts.updated,
-      unchanged: result.counts.unchanged
+      unchanged: result.counts.unchanged,
+      lateMinutes: lateMinutes,
+      suggestedStatus: suggestedStatus
     };
+  });
+}
+
+/**
+ * Lecturer/Admin: change the scan window of an open session.
+ */
+function updateCheckinDuration(session, payload) {
+  payload = payload || {};
+  var row = findById('CheckinSessions', 'CheckinSessionID', payload.checkinSessionId);
+  if (!row) throwErr('NOT_FOUND', 'Check-in session not found.');
+  var assignment = getAssignment(row.AssignmentID);
+  assertAssignmentAccess(session, assignment);
+  var ttl = normaliseCheckinTtl(payload.ttlMinutes);
+
+  return withLock(function () {
+    var fresh = findById('CheckinSessions', 'CheckinSessionID', row.CheckinSessionID);
+    if (!fresh) throwErr('NOT_FOUND', 'Check-in session not found.');
+    fresh = lazyExpireCheckin(fresh);
+    if (fresh.Status !== 'Open') {
+      throwErr('CHECKIN_CLOSED', 'This check-in session is closed or has expired.');
+    }
+    var expiresAt = new Date(Date.now() + ttl * 60000).toISOString();
+    updateObjectById('CheckinSessions', 'CheckinSessionID', fresh.CheckinSessionID, {
+      ExpiresAt: expiresAt
+    });
+    fresh.ExpiresAt = expiresAt;
+    return checkinSessionView(fresh, true);
   });
 }
 

@@ -1,15 +1,18 @@
 /**
  * views/history.js
  * Attendance history, per-subject report and corrections with audit trail.
- * Uses the client cache so the page paints instantly on repeat visits.
+ * The page paints immediately with zeroed placeholders, then fills in as the
+ * server responds. Records are paginated 22 at a time on the server.
  */
 import { api } from '../api.js';
-import { swr, swrAll, readCache, invalidateCache, TTL } from '../cache.js';
+import { swr, readCache, invalidateCache, TTL } from '../cache.js';
 import { esc, toast, loading, emptyState, statusBadge, formatDate, pct, downloadCSV, modal } from '../ui.js';
 import { printRecordsReport } from '../report.js';
 import { CONFIG } from '../config.js';
 
 const STATUSES = ['Present', 'Absent', 'Late', 'Excused'];
+const PAGE_SIZE = 22;
+const ZERO_OVERALL = { total: 0, present: 0, absent: 0, late: 0, excused: 0, rate: 0 };
 
 export function render(view, ctx) {
   view.innerHTML = `
@@ -37,7 +40,7 @@ export function render(view, ctx) {
       </div>
     </section>
 
-    <div id="reportArea">${loading('Loading report…')}</div>
+    <div id="reportArea"></div>
     <div id="recordsArea"></div>`;
 
   const els = {
@@ -50,9 +53,19 @@ export function render(view, ctx) {
   };
 
   let assignments = [];
-  let maps = { class: {}, subject: {} };
-  let lastRecords = [];
-  let initialized = false;
+  let reportSeq = 0;
+  let recordsSeq = 0;
+  const state = {
+    records: [],
+    page: 1,
+    pageSize: PAGE_SIZE,
+    total: 0,
+    totalPages: 1,
+    loading: true,
+    pendingPage: 1
+  };
+  const reportState = { page: 1 };
+  let reportData = null;
 
   function uniqueOptions(items, idKey, labelFn) {
     const seen = {};
@@ -69,11 +82,6 @@ export function render(view, ctx) {
   function buildOptions(list) {
     const prevClass = els.cls.value;
     const prevSub = els.sub.value;
-    maps = { class: {}, subject: {} };
-    list.forEach((a) => {
-      maps.class[a.classId] = a.className;
-      maps.subject[a.subjectId] = a.subjectCode ? a.subjectCode + ' · ' + a.subjectName : a.subjectName;
-    });
     const classes = uniqueOptions(list, 'classId', (a) => a.className || a.classId);
     const subjects = uniqueOptions(list, 'subjectId', (a) => a.subjectCode ? a.subjectCode + ' · ' + a.subjectName : a.subjectName);
 
@@ -94,36 +102,24 @@ export function render(view, ctx) {
     };
   }
 
-  function load(force) {
-    const filters = filterPayload();
-    if (!force) {
-      els.report.innerHTML = loading('Loading report…');
-      els.records.innerHTML = loading('Loading records…');
-    }
-    return swrAll([
-      { action: 'getAttendanceReport', payload: filters },
-      { action: 'getAttendanceHistory', payload: filters }
-    ], {
-      ttl: TTL.REPORT,
-      force: !!force,
-      onData: ([report, history]) => {
-        lastRecords = history.records || [];
-        renderReport(report);
-        renderRecords(lastRecords);
-      },
-      onError: (err) => {
-        ctx.fail(err);
-        els.report.innerHTML = '';
-        els.records.innerHTML = '';
-      }
-    }).catch(() => null);
-  }
+  function renderReport(report, isLoading) {
+    reportData = report;
+    const o = report && report.overall ? report.overall : ZERO_OVERALL;
+    const allRows = report && Array.isArray(report.rows) ? report.rows : [];
+    const totalRows = allRows.length;
+    const totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
+    reportState.page = Math.min(Math.max(1, reportState.page), totalPages);
+    const start = (reportState.page - 1) * PAGE_SIZE;
+    const rows = allRows.slice(start, start + PAGE_SIZE);
+    const from = totalRows ? start + 1 : 0;
+    const to = Math.min(totalRows, start + PAGE_SIZE);
 
-  function renderReport(report) {
-    const o = report.overall;
     els.report.innerHTML = `
       <section class="card">
-        <div class="card-head"><h3>Attendance summary</h3></div>
+        <div class="card-head">
+          <h3>Attendance summary</h3>
+          ${isLoading ? '<span class="muted small">Loading…</span>' : ''}
+        </div>
         <div class="summary-grid">
           <div class="summary-tile tile-muted"><span class="summary-value">${o.total}</span><span class="summary-label">Records</span></div>
           <div class="summary-tile tile-present"><span class="summary-value">${o.present}</span><span class="summary-label">Present</span></div>
@@ -132,12 +128,12 @@ export function render(view, ctx) {
           <div class="summary-tile tile-excused"><span class="summary-value">${o.excused}</span><span class="summary-label">Excused</span></div>
           <div class="summary-tile tile-rate"><span class="summary-value">${pct(o.rate)}</span><span class="summary-label">Rate</span></div>
         </div>
-        ${report.rows.length ? `
+        ${rows.length ? `
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th>Subject</th><th>Class</th><th>Records</th><th>Present</th><th>Absent</th><th>Late</th><th>Excused</th><th>Rate</th></tr></thead>
             <tbody>
-              ${report.rows.map((r) => `
+              ${rows.map((r) => `
                 <tr>
                   <td>${esc(r.subjectName)}</td><td>${esc(r.className)}</td><td>${r.total}</td>
                   <td>${r.present}</td><td>${r.absent}</td><td>${r.late}</td><td>${r.excused}</td>
@@ -145,23 +141,99 @@ export function render(view, ctx) {
                 </tr>`).join('')}
             </tbody>
           </table>
-        </div>` : emptyState('No attendance data for these filters.')}
+        </div>
+        ${totalRows > PAGE_SIZE ? `
+        <div class="pager">
+          <span class="muted small">Showing ${from}–${to} of ${totalRows} · Page ${reportState.page} of ${totalPages}</span>
+          <div class="pager-btns">
+            <button class="page-btn" data-report-page="prev" title="Previous page" aria-label="Previous page" ${reportState.page <= 1 ? 'disabled' : ''}>&lt;</button>
+            <button class="page-btn" data-report-page="next" title="Next page" aria-label="Next page" ${reportState.page >= totalPages ? 'disabled' : ''}>&gt;</button>
+          </div>
+        </div>` : ''}` : (isLoading ? loading('Loading summary…') : emptyState('No attendance data for these filters.'))}
       </section>`;
+
+    els.report.querySelectorAll('[data-report-page]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const dir = btn.getAttribute('data-report-page');
+        reportState.page = Math.min(totalPages, Math.max(1, reportState.page + (dir === 'next' ? 1 : -1)));
+        renderReport(reportData, false);
+      });
+    });
   }
 
-  function renderRecords(records) {
-    if (!records.length) {
-      els.records.innerHTML = `<section class="card">${emptyState('No records found.', 'Try adjusting the filters.')}</section>`;
-      return;
+  function loadReport(force) {
+    const seq = ++reportSeq;
+    reportState.page = 1;
+    const payload = filterPayload();
+    swr('getAttendanceReport', payload, {
+      ttl: TTL.REPORT,
+      force: !!force,
+      onData: (data, meta) => {
+        if (seq !== reportSeq) return;
+        renderReport(data, !!(meta && meta.fromCache));
+      },
+      onBackgroundError: () => {},
+      onError: (err) => {
+        if (seq !== reportSeq) return;
+        renderReport(null, false);
+        ctx.fail(err);
+      }
+    }).then(() => {
+      if (seq !== reportSeq) return;
+      renderReport(getReportNow(payload), false);
+    }).catch(() => null);
+  }
+
+  function getReportNow(payload) {
+    const cached = readCache('getAttendanceReport', payload);
+    return cached ? cached.data : null;
+  }
+
+  function applyHistory(data, fromCache, requestedPage) {
+    let records = data && Array.isArray(data.records) ? data.records : [];
+    const total = data && data.total !== undefined && data.total !== null ? Number(data.total) : records.length;
+    const pageSize = data && Number(data.pageSize) > 0 ? Number(data.pageSize) : PAGE_SIZE;
+    const totalPages = Math.max(1, data && Number(data.totalPages) > 0 ? Number(data.totalPages) : Math.ceil(total / pageSize));
+    const hasPageMeta = !!(data && Number(data.page) > 0);
+    const page = Math.min(Math.max(1, hasPageMeta ? Number(data.page) : (requestedPage || 1)), totalPages);
+
+    // Compatibility: an older backend returns every record regardless of the
+    // page parameters. Slice it here so pagination still works while the new
+    // Apps Script version is being deployed.
+    if (!hasPageMeta && records.length > pageSize) {
+      records = records.slice((page - 1) * pageSize, (page - 1) * pageSize + pageSize);
     }
+
+    state.records = records;
+    state.total = total;
+    state.pageSize = pageSize;
+    state.totalPages = totalPages;
+    state.page = page;
+    state.loading = !!fromCache;
+    renderRecords();
+  }
+
+  function renderRecords() {
+    const from = state.total ? (state.page - 1) * state.pageSize + 1 : 0;
+    const to = Math.min(state.total, state.page * state.pageSize);
+    const pending = state.loading && state.pendingPage && state.pendingPage !== state.page
+      ? ' · loading page ' + state.pendingPage + '…' : '';
+    const pageInfo = state.total
+      ? 'Showing ' + from + '–' + to + ' of ' + state.total + ' · Page ' + state.page + ' of ' + state.totalPages + pending
+      : 'Page ' + state.page + ' of ' + state.totalPages + ' · 0 records' + pending;
+
     els.records.innerHTML = `
       <section class="card">
-        <div class="card-head"><h3>Attendance records <span class="muted small">(${records.length})</span></h3></div>
+        <div class="card-head">
+          <h3>Attendance records <span class="muted small">(${state.total})</span></h3>
+          ${state.loading ? '<span class="muted small">Loading…</span>' : ''}
+        </div>
+        ${state.records.length ? `
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th>Date</th><th>Student</th><th>Subject</th><th>Class</th><th>Session</th><th>Status</th><th></th></tr></thead>
             <tbody>
-              ${records.map((r) => `
+              ${state.records.map((r) => `
                 <tr>
                   <td>${esc(formatDate(r.attendanceDate))}</td>
                   <td><span class="strong">${esc(r.studentName)}</span><br><span class="muted small">${esc(r.studentCode)}</span></td>
@@ -175,19 +247,62 @@ export function render(view, ctx) {
                 </tr>`).join('')}
             </tbody>
           </table>
+        </div>` : (state.loading ? loading('Loading records…') : emptyState('No records found.', 'Try adjusting the filters.'))}
+        <div class="pager">
+          <span class="muted small" id="pageInfo">${pageInfo}</span>
+          <div class="pager-btns">
+            <button class="page-btn" id="prevPage" title="Previous page" aria-label="Previous page" ${state.loading || state.page <= 1 ? 'disabled' : ''}>&lt;</button>
+            <button class="page-btn" id="nextPage" title="Next page" aria-label="Next page" ${state.loading || state.page >= state.totalPages ? 'disabled' : ''}>&gt;</button>
+          </div>
         </div>
       </section>`;
 
     els.records.querySelectorAll('[data-edit]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-edit');
-        const rec = records.find((r) => r.attendanceId === id);
+        const rec = state.records.find((r) => r.attendanceId === id);
         openEdit(rec);
       });
     });
+    const prev = els.records.querySelector('#prevPage');
+    const next = els.records.querySelector('#nextPage');
+    if (prev) prev.addEventListener('click', () => loadRecords(state.page - 1));
+    if (next) next.addEventListener('click', () => loadRecords(state.page + 1));
+  }
+
+  function loadRecords(page, force) {
+    if (page < 1) return;
+    const seq = ++recordsSeq;
+    const payload = Object.assign(filterPayload(), { page: page, pageSize: PAGE_SIZE });
+    state.loading = true;
+    state.pendingPage = page;
+    renderRecords();
+
+    swr('getAttendanceHistory', payload, {
+      ttl: TTL.REPORT,
+      force: !!force,
+      onData: (data, meta) => {
+        if (seq !== recordsSeq) return;
+        applyHistory(data, !!(meta && meta.fromCache), page);
+      },
+      onBackgroundError: () => {},
+      onError: (err) => {
+        if (seq !== recordsSeq) return;
+        state.loading = false;
+        state.pendingPage = 0;
+        renderRecords();
+        ctx.fail(err);
+      }
+    }).then(() => {
+      if (seq !== recordsSeq) return;
+      state.loading = false;
+      state.pendingPage = 0;
+      renderRecords();
+    }).catch(() => null);
   }
 
   function openEdit(rec) {
+    if (!rec) return;
     const m = modal({
       title: 'Correct attendance',
       body: `
@@ -216,7 +331,8 @@ export function render(view, ctx) {
         m.close();
         toast('Attendance corrected.', 'success');
         invalidateCache(['getAttendanceReport', 'getAttendanceHistory', 'getAttendanceSheet', 'getDashboard', 'getStudentAttendance']);
-        load();
+        loadReport(true);
+        loadRecords(state.page, true);
       } catch (err) {
         btn.disabled = false;
         ctx.fail(err);
@@ -224,59 +340,92 @@ export function render(view, ctx) {
     });
   }
 
-  function exportCsv() {
-    if (!lastRecords.length) { toast('Nothing to export.', 'error'); return; }
-    downloadCSV(
-      'attendance-report.csv',
-      ['Date', 'Student Code', 'Student', 'Subject', 'Class', 'Session', 'Status', 'Notes'],
-      lastRecords.map((r) => [r.attendanceDate, r.studentCode, r.studentName, r.subjectName, r.className, r.session, r.status, r.notes || ''])
-    );
-    toast('Report exported.', 'success');
+  async function fetchAllRecords() {
+    const data = await api.getAttendanceHistory(Object.assign(filterPayload(), { all: true }));
+    return data && Array.isArray(data.records) ? data.records : [];
   }
 
-  function downloadPdf() {
-    if (!lastRecords.length) { toast('Nothing to export.', 'error'); return; }
-    const sample = assignments.find((a) => !els.cls.value || a.classId === els.cls.value);
-    printRecordsReport({
-      records: lastRecords,
-      assignments,
-      faculty: CONFIG.FACULTY_NAME,
-      major: sample && sample.majorName ? sample.majorName : '—'
-    });
+  async function exportCsv() {
+    const btn = view.querySelector('#exportBtn');
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Exporting…';
+    try {
+      const records = await fetchAllRecords();
+      if (!records.length) { toast('Nothing to export.', 'error'); return; }
+      downloadCSV(
+        'attendance-report.csv',
+        ['Date', 'Student Code', 'Student', 'Subject', 'Class', 'Session', 'Status', 'Notes'],
+        records.map((r) => [r.attendanceDate, r.studentCode, r.studentName, r.subjectName, r.className, r.session, r.status, r.notes || ''])
+      );
+      toast('Report exported.', 'success');
+    } catch (err) {
+      ctx.fail(err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
   }
 
-  view.querySelector('#applyBtn').addEventListener('click', () => load());
+  async function downloadPdf() {
+    const btn = view.querySelector('#pdfBtn');
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Preparing…';
+    try {
+      const records = await fetchAllRecords();
+      if (!records.length) { toast('Nothing to export.', 'error'); return; }
+      const sample = assignments.find((a) => !els.cls.value || a.classId === els.cls.value);
+      printRecordsReport({
+        records,
+        assignments,
+        faculty: CONFIG.FACULTY_NAME,
+        major: sample && sample.majorName ? sample.majorName : '—'
+      });
+    } catch (err) {
+      ctx.fail(err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  }
+
+  view.querySelector('#applyBtn').addEventListener('click', () => {
+    loadReport(true);
+    loadRecords(1, true);
+  });
   view.querySelector('#resetBtn').addEventListener('click', () => {
     els.cls.value = ''; els.sub.value = ''; els.from.value = ''; els.to.value = '';
-    load();
+    loadReport(true);
+    loadRecords(1, true);
   });
-  view.querySelector('#refreshBtn').addEventListener('click', () => load(true));
+  view.querySelector('#refreshBtn').addEventListener('click', () => {
+    loadReport(true);
+    loadRecords(state.page, true);
+  });
   view.querySelector('#exportBtn').addEventListener('click', exportCsv);
   view.querySelector('#pdfBtn').addEventListener('click', downloadPdf);
 
-  const cached = readCache('getAssignments', {});
-  if (cached) {
-    assignments = cached.data;
+  const cachedAssignments = readCache('getAssignments', {});
+  if (cachedAssignments) {
+    assignments = cachedAssignments.data || [];
     buildOptions(assignments);
-    initialized = true;
-    load();
   }
+
+  renderReport(null, true);
+  renderRecords();
+
+  loadReport();
+  loadRecords(1);
 
   swr('getAssignments', {}, {
     ttl: TTL.STATIC,
     onData: (list) => {
-      if (initialized) return;
-      initialized = true;
-      assignments = list;
-      buildOptions(list);
-      load();
+      assignments = list || [];
+      buildOptions(assignments);
     },
-    onError: (err) => {
-      if (!initialized) {
-        ctx.fail(err);
-        els.report.innerHTML = '';
-      }
-    }
+    onError: () => {},
+    onBackgroundError: () => {}
   }).catch(() => null);
 
   return Promise.resolve();

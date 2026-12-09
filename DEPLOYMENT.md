@@ -274,6 +274,8 @@ the UI setting and a `docs/CNAME` file both work, but use only one.
 6. Save the **same session again with a changed status** → confirm it updates
    (no duplicate) and the change is recorded.
 7. **History & Reports** → verify the corrected record, filter, and **Export CSV**.
+   Records load 22 per page; use the `<` and `>` buttons to fetch the next or
+   previous page. The summary stays visible while records refresh.
 8. **Student login** (`student1 / Student@123`) → **My Attendance** shows only
    their own data, read-only.
 9. **Profile** → change password → confirm you can log in with the new one.

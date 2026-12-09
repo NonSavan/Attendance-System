@@ -159,6 +159,7 @@ export async function render(view, ctx) {
   const LIST_ACTIONS = ['getMajors', 'getAcademicYears', 'getSemesters', 'getClasses', 'getSubjects', 'getLecturers', 'getStudents'];
   const LIST_KEYS = ['majors', 'years', 'semesters', 'classes', 'subjects', 'lecturers', 'students'];
   const lists = {};
+  LIST_KEYS.forEach((k) => { lists[k] = []; });
 
   function applyLists(arr) {
     LIST_KEYS.forEach((k, i) => { lists[k] = arr[i] || []; });
@@ -169,35 +170,9 @@ export async function render(view, ctx) {
     return entry ? entry.data : null;
   });
   const haveCache = cachedLists.every(Boolean);
+  if (haveCache) applyLists(cachedLists);
 
-  if (haveCache) {
-    applyLists(cachedLists);
-  } else {
-    view.innerHTML = loading('Loading administration data…');
-    try {
-      const arr = await Promise.all(LIST_ACTIONS.map((action) => swr(action, {}, { ttl: TTL.STATIC })));
-      applyLists(arr);
-    } catch (err) {
-      ctx.fail(err);
-      return;
-    }
-  }
-
-  const maps = buildMaps(lists);
-  let activeKey = 'majors';
-
-  if (haveCache) {
-    swrAll(LIST_ACTIONS.map((action) => ({ action, payload: {} })), {
-      ttl: TTL.STATIC,
-      onData: (arr) => {
-        applyLists(arr);
-        const fresh = buildMaps(lists);
-        Object.keys(maps).forEach((k) => { maps[k] = fresh[k]; });
-      },
-      onBackgroundError: () => {}
-    }).catch(() => {});
-  }
-
+  // Paint the page and tabs immediately, even before the reference lists load.
   view.innerHTML = `
     <div class="page-head">
       <div><h2>Administration</h2><p class="muted">Manage the whole academic structure. Changes apply immediately.</p></div>
@@ -209,13 +184,41 @@ export async function render(view, ctx) {
 
   const tabs = view.querySelector('#adminTabs');
   const area = view.querySelector('#entityArea');
+  const maps = buildMaps(lists);
+  let activeKey = 'majors';
+  let ready = haveCache;
 
   tabs.addEventListener('click', (e) => {
     const tab = e.target.closest('.tab');
-    if (!tab) return;
+    if (!tab || !ready) return;
     activeKey = tab.getAttribute('data-key');
     renderEntity();
   });
+
+  if (!haveCache) {
+    area.innerHTML = loading('Loading administration data…');
+    try {
+      const arr = await Promise.all(LIST_ACTIONS.map((action) => swr(action, {}, { ttl: TTL.STATIC })));
+      applyLists(arr);
+      const fresh = buildMaps(lists);
+      Object.keys(maps).forEach((k) => { maps[k] = fresh[k]; });
+      ready = true;
+    } catch (err) {
+      ctx.fail(err);
+      area.innerHTML = emptyState('Unable to load administration data.', 'Check your connection and try again.');
+      return;
+    }
+  } else {
+    swrAll(LIST_ACTIONS.map((action) => ({ action, payload: {} })), {
+      ttl: TTL.STATIC,
+      onData: (arr) => {
+        applyLists(arr);
+        const fresh = buildMaps(lists);
+        Object.keys(maps).forEach((k) => { maps[k] = fresh[k]; });
+      },
+      onBackgroundError: () => {}
+    }).catch(() => {});
+  }
 
   function renderTabs() {
     tabs.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.getAttribute('data-key') === activeKey));
