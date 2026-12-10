@@ -104,11 +104,20 @@ function getStudentAttendance(session, payload) {
     };
   }).sort(function (a, b) { return a.subjectName.localeCompare(b.subjectName); });
 
+  var checkinMap = approvedCheckinTimes();
   var history = records.map(function (r) {
     var sub = byId(subjects, 'SubjectID', r.SubjectID) || {};
+    var approvedAt = checkinMap[String(r.AttendanceID)] || '';
+    var lateMinutes = 0;
+    if (r.Status === 'Late') {
+      lateMinutes = (approvedAt ? checkinLateMinutes(r.Session || 'Regular', approvedAt) : 0) ||
+        lateMinutesFromNote(r.Notes);
+    }
     return {
       attendanceId: r.AttendanceID, attendanceDate: toDateStr(r.AttendanceDate),
       session: r.Session || 'Regular', status: r.Status, notes: r.Notes,
+      checkInAt: (r.Status === 'Present' || r.Status === 'Late') ? (approvedAt || r.CreatedAt || '') : '',
+      lateMinutes: lateMinutes,
       subjectId: r.SubjectID, subjectName: sub.SubjectName || '', subjectCode: sub.SubjectCode || ''
     };
   }).sort(function (a, b) { return b.attendanceDate.localeCompare(a.attendanceDate); });

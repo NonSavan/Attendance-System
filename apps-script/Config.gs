@@ -36,7 +36,8 @@ var CONFIG = {
   // Evening sessions use a fixed 5:30 PM start. Scans up to 15 minutes after
   // the start are on time; later scans are Late and record minutes from 5:30 PM.
   EVENING_START_TIME: '17:30',
-  EVENING_GRACE_MINUTES: 15
+  EVENING_GRACE_MINUTES: 15,
+  EVENING_END_TIME: '20:30'
 };
 
 // Canonical attendance statuses.

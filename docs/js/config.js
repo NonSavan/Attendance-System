@@ -44,6 +44,7 @@ export const CONFIG = {
   UNIVERSITY_NAME: 'NPIC',
   UNIVERSITY_FULL_NAME: 'National Polytechnic Institute of Cambodia',
   FACULTY_NAME: 'Computer Science',
+  EVENING_SCHEDULE: 'Mon–Fri 5:30 PM – 8:30 PM',
   API_URL: useLocalMock() ? '/exec' : PROD_API_URL,
   PUBLIC_URL: publicBaseUrl(),
   STORAGE_KEY: 'uams.session.v1',

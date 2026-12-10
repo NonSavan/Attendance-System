@@ -47,7 +47,8 @@ var CONFIG = {
   // Evening sessions use a fixed 5:30 PM start. Scans up to 15 minutes after
   // the start are on time; later scans are Late and record minutes from 5:30 PM.
   EVENING_START_TIME: '17:30',
-  EVENING_GRACE_MINUTES: 15
+  EVENING_GRACE_MINUTES: 15,
+  EVENING_END_TIME: '20:30'
 };
 
 // Canonical attendance statuses.
@@ -950,6 +951,26 @@ function attendanceKey(studentId, subjectId, classId, date, sessionName) {
 }
 
 /**
+ * Map AttendanceID -> earliest approved self check-in time. The report uses
+ * it for the "time in" column; records marked by hand fall back to CreatedAt.
+ */
+function approvedCheckinTimes() {
+  var map = {};
+  readTable('CheckinRequests').forEach(function (q) {
+    if (q.Status !== 'Approved' || !q.AttendanceID) return;
+    var key = String(q.AttendanceID);
+    if (!map[key] || String(q.RequestedAt) < map[key]) map[key] = q.RequestedAt;
+  });
+  return map;
+}
+
+/** Read "16 min late" from an attendance note written by the QR flow. */
+function lateMinutesFromNote(notes) {
+  var m = String(notes || '').match(/(\d+)\s*min(?:ute)?s?\s*late/i);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+/**
  * Load everything the marking screen needs: the assignment, its students
  * and any already-saved attendance for the chosen date/session.
  */
@@ -976,11 +997,20 @@ function getAttendanceSheet(session, payload) {
 
   var recordMap = {};
   records.forEach(function (r) { recordMap[String(r.StudentID)] = r; });
+  var checkinMap = approvedCheckinTimes();
 
   var summary = { present: 0, absent: 0, late: 0, excused: 0, unmarked: 0 };
   var merged = students.map(function (s) {
     var rec = recordMap[String(s.studentId)];
     var status = rec ? rec.Status : '';
+    var attendanceId = rec ? rec.AttendanceID : '';
+    var attended = status === 'Present' || status === 'Late';
+    var approvedAt = checkinMap[String(attendanceId)] || '';
+    var lateMinutes = 0;
+    if (status === 'Late') {
+      lateMinutes = (approvedAt ? checkinLateMinutes(sessionName, approvedAt) : 0) ||
+        lateMinutesFromNote(rec ? rec.Notes : '');
+    }
     if (status === 'Present') summary.present++;
     else if (status === 'Absent') summary.absent++;
     else if (status === 'Late') summary.late++;
@@ -988,7 +1018,10 @@ function getAttendanceSheet(session, payload) {
     else summary.unmarked++;
     return {
       studentId: s.studentId, studentCode: s.studentCode, fullName: s.fullName, gender: s.gender,
-      status: status, notes: rec ? rec.Notes : '', attendanceId: rec ? rec.AttendanceID : ''
+      status: status, notes: rec ? rec.Notes : '', attendanceId: attendanceId,
+      checkInAt: attended ? (approvedAt || (rec && rec.CreatedAt) || '') : '',
+      checkOutAt: '',
+      lateMinutes: lateMinutes
     };
   });
 
@@ -1266,12 +1299,20 @@ function getAttendanceHistory(session, payload) {
     var subjectMap = indexBy(readTable('Subjects'), 'SubjectID');
     var classMap = indexBy(readTable('Classes'), 'ClassID');
     var lecturerMap = indexBy(readTable('Lecturers'), 'LecturerID');
+    var checkinMap = approvedCheckinTimes();
 
     paged = pageRecords.map(function (r) {
       var stu = studentMap[String(r.StudentID)];
       var sub = subjectMap[String(r.SubjectID)];
       var cls = classMap[String(r.ClassID)];
       var lec = lecturerMap[String(r.LecturerID)];
+      var attended = r.Status === 'Present' || r.Status === 'Late';
+      var approvedAt = checkinMap[String(r.AttendanceID)] || '';
+      var lateMinutes = 0;
+      if (r.Status === 'Late') {
+        lateMinutes = (approvedAt ? checkinLateMinutes(r.Session || 'Regular', approvedAt) : 0) ||
+          lateMinutesFromNote(r.Notes);
+      }
       return {
         attendanceId: r.AttendanceID,
         attendanceDate: toDateStr(r.AttendanceDate),
@@ -1287,6 +1328,9 @@ function getAttendanceHistory(session, payload) {
         classId: r.ClassID,
         className: cls ? cls.ClassName : '',
         lecturerName: lec ? lec.FullName : '',
+        checkInAt: attended ? (approvedAt || r.CreatedAt || '') : '',
+        checkOutAt: '',
+        lateMinutes: lateMinutes,
         updatedAt: r.UpdatedAt
       };
     });
@@ -1374,6 +1418,46 @@ function checkinLateMinutes(sessionName, when) {
   var grace = (parseInt(CONFIG.EVENING_GRACE_MINUTES, 10) || 0) * 60;
   if (scanned <= start + grace) return 0;
   return Math.floor((scanned - start) / 60);
+}
+
+/**
+ * Instant when evening check-in closes (CONFIG.EVENING_END_TIME) on the
+ * attendance date, in the script timezone. Returns null for other sessions.
+ */
+function checkinEndAt(attendanceDate, sessionName) {
+  if (!/evening/i.test(clean(sessionName))) return null;
+  var end = clean(CONFIG.EVENING_END_TIME);
+  if (!end) return null;
+  if (/^\d{1,2}:\d{2}$/.test(end)) end += ':00';
+  try {
+    return Utilities.parseDate(
+      toDateStr(attendanceDate) + ' ' + end,
+      Session.getScriptTimeZone(),
+      'yyyy-MM-dd HH:mm:ss'
+    );
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Expiry instant for a check-in session: its scan window, capped so an
+ * evening session never stays open past the class end time.
+ */
+function checkinExpiresAt(attendanceDate, sessionName, ttlMinutes) {
+  var minutes = parseInt(ttlMinutes, 10);
+  if (!(minutes > 0)) minutes = CONFIG.CHECKIN_TTL_MINUTES;
+  var expires = new Date(Date.now() + minutes * 60000);
+  var endAt = checkinEndAt(attendanceDate, sessionName);
+  if (endAt && endAt.getTime() < expires.getTime()) expires = endAt;
+  return expires;
+}
+
+function assertCheckinWindowOpen(attendanceDate, sessionName) {
+  var endAt = checkinEndAt(attendanceDate, sessionName);
+  if (endAt && Date.now() >= endAt.getTime()) {
+    throwErr('CHECKIN_CLOSED', 'Evening check-in closes at ' + clean(CONFIG.EVENING_END_TIME) + '.');
+  }
 }
 
 function lazyExpireCheckin(row) {
@@ -1522,6 +1606,7 @@ function startCheckin(session, payload) {
   var date = toDateStr(payload.date) || todayStr();
   var sessionName = clean(payload.session) || 'Regular';
   var ttl = normaliseCheckinTtl(payload.ttlMinutes);
+  assertCheckinWindowOpen(date, sessionName);
 
   return withLock(function () {
     var rows = readTable('CheckinSessions');
@@ -1545,7 +1630,7 @@ function startCheckin(session, payload) {
 
     if (existing && !payload.force) {
       if (ttl !== checkinTtlOf(existing)) {
-        var refreshed = new Date(Date.now() + ttl * 60000).toISOString();
+        var refreshed = checkinExpiresAt(date, sessionName, ttl).toISOString();
         updateObjectById('CheckinSessions', 'CheckinSessionID', existing.CheckinSessionID, {
           ExpiresAt: refreshed
         });
@@ -1563,7 +1648,7 @@ function startCheckin(session, payload) {
 
     var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
     var code = uniqueCheckinCode(rows);
-    var expiresAt = new Date(Date.now() + ttl * 60000).toISOString();
+    var expiresAt = checkinExpiresAt(date, sessionName, ttl).toISOString();
     var row = {
       CheckinSessionID: newId('CHK'),
       AssignmentID: assignment.AssignmentID,
@@ -1600,6 +1685,7 @@ function getCheckinSession(session, payload) {
   if (row.Status !== 'Open') {
     throwErr('CHECKIN_CLOSED', 'This check-in session is closed or has expired.');
   }
+  assertCheckinWindowOpen(row.AttendanceDate, row.Session);
 
   var assignment = getAssignment(row.AssignmentID);
   var student = findCheckinStudent(session);
@@ -1629,6 +1715,7 @@ function submitCheckin(session, payload) {
   if (row.Status !== 'Open') {
     throwErr('CHECKIN_CLOSED', 'This check-in session is closed or has expired.');
   }
+  assertCheckinWindowOpen(row.AttendanceDate, row.Session);
 
   var assignment = getAssignment(row.AssignmentID);
   var student = findCheckinStudent(session);
@@ -1891,7 +1978,8 @@ function updateCheckinDuration(session, payload) {
     if (fresh.Status !== 'Open') {
       throwErr('CHECKIN_CLOSED', 'This check-in session is closed or has expired.');
     }
-    var expiresAt = new Date(Date.now() + ttl * 60000).toISOString();
+    assertCheckinWindowOpen(fresh.AttendanceDate, fresh.Session);
+    var expiresAt = checkinExpiresAt(fresh.AttendanceDate, fresh.Session, ttl).toISOString();
     updateObjectById('CheckinSessions', 'CheckinSessionID', fresh.CheckinSessionID, {
       ExpiresAt: expiresAt
     });
@@ -2045,11 +2133,20 @@ function getStudentAttendance(session, payload) {
     };
   }).sort(function (a, b) { return a.subjectName.localeCompare(b.subjectName); });
 
+  var checkinMap = approvedCheckinTimes();
   var history = records.map(function (r) {
     var sub = byId(subjects, 'SubjectID', r.SubjectID) || {};
+    var approvedAt = checkinMap[String(r.AttendanceID)] || '';
+    var lateMinutes = 0;
+    if (r.Status === 'Late') {
+      lateMinutes = (approvedAt ? checkinLateMinutes(r.Session || 'Regular', approvedAt) : 0) ||
+        lateMinutesFromNote(r.Notes);
+    }
     return {
       attendanceId: r.AttendanceID, attendanceDate: toDateStr(r.AttendanceDate),
       session: r.Session || 'Regular', status: r.Status, notes: r.Notes,
+      checkInAt: (r.Status === 'Present' || r.Status === 'Late') ? (approvedAt || r.CreatedAt || '') : '',
+      lateMinutes: lateMinutes,
       subjectId: r.SubjectID, subjectName: sub.SubjectName || '', subjectCode: sub.SubjectCode || ''
     };
   }).sort(function (a, b) { return b.attendanceDate.localeCompare(a.attendanceDate); });

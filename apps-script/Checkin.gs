@@ -56,6 +56,46 @@ function checkinLateMinutes(sessionName, when) {
   return Math.floor((scanned - start) / 60);
 }
 
+/**
+ * Instant when evening check-in closes (CONFIG.EVENING_END_TIME) on the
+ * attendance date, in the script timezone. Returns null for other sessions.
+ */
+function checkinEndAt(attendanceDate, sessionName) {
+  if (!/evening/i.test(clean(sessionName))) return null;
+  var end = clean(CONFIG.EVENING_END_TIME);
+  if (!end) return null;
+  if (/^\d{1,2}:\d{2}$/.test(end)) end += ':00';
+  try {
+    return Utilities.parseDate(
+      toDateStr(attendanceDate) + ' ' + end,
+      Session.getScriptTimeZone(),
+      'yyyy-MM-dd HH:mm:ss'
+    );
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Expiry instant for a check-in session: its scan window, capped so an
+ * evening session never stays open past the class end time.
+ */
+function checkinExpiresAt(attendanceDate, sessionName, ttlMinutes) {
+  var minutes = parseInt(ttlMinutes, 10);
+  if (!(minutes > 0)) minutes = CONFIG.CHECKIN_TTL_MINUTES;
+  var expires = new Date(Date.now() + minutes * 60000);
+  var endAt = checkinEndAt(attendanceDate, sessionName);
+  if (endAt && endAt.getTime() < expires.getTime()) expires = endAt;
+  return expires;
+}
+
+function assertCheckinWindowOpen(attendanceDate, sessionName) {
+  var endAt = checkinEndAt(attendanceDate, sessionName);
+  if (endAt && Date.now() >= endAt.getTime()) {
+    throwErr('CHECKIN_CLOSED', 'Evening check-in closes at ' + clean(CONFIG.EVENING_END_TIME) + '.');
+  }
+}
+
 function lazyExpireCheckin(row) {
   if (row && row.Status === 'Open' && checkinExpired(row.ExpiresAt)) {
     var now = nowIso();
@@ -202,6 +242,7 @@ function startCheckin(session, payload) {
   var date = toDateStr(payload.date) || todayStr();
   var sessionName = clean(payload.session) || 'Regular';
   var ttl = normaliseCheckinTtl(payload.ttlMinutes);
+  assertCheckinWindowOpen(date, sessionName);
 
   return withLock(function () {
     var rows = readTable('CheckinSessions');
@@ -225,7 +266,7 @@ function startCheckin(session, payload) {
 
     if (existing && !payload.force) {
       if (ttl !== checkinTtlOf(existing)) {
-        var refreshed = new Date(Date.now() + ttl * 60000).toISOString();
+        var refreshed = checkinExpiresAt(date, sessionName, ttl).toISOString();
         updateObjectById('CheckinSessions', 'CheckinSessionID', existing.CheckinSessionID, {
           ExpiresAt: refreshed
         });
@@ -243,7 +284,7 @@ function startCheckin(session, payload) {
 
     var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
     var code = uniqueCheckinCode(rows);
-    var expiresAt = new Date(Date.now() + ttl * 60000).toISOString();
+    var expiresAt = checkinExpiresAt(date, sessionName, ttl).toISOString();
     var row = {
       CheckinSessionID: newId('CHK'),
       AssignmentID: assignment.AssignmentID,
@@ -280,6 +321,7 @@ function getCheckinSession(session, payload) {
   if (row.Status !== 'Open') {
     throwErr('CHECKIN_CLOSED', 'This check-in session is closed or has expired.');
   }
+  assertCheckinWindowOpen(row.AttendanceDate, row.Session);
 
   var assignment = getAssignment(row.AssignmentID);
   var student = findCheckinStudent(session);
@@ -309,6 +351,7 @@ function submitCheckin(session, payload) {
   if (row.Status !== 'Open') {
     throwErr('CHECKIN_CLOSED', 'This check-in session is closed or has expired.');
   }
+  assertCheckinWindowOpen(row.AttendanceDate, row.Session);
 
   var assignment = getAssignment(row.AssignmentID);
   var student = findCheckinStudent(session);
@@ -571,7 +614,8 @@ function updateCheckinDuration(session, payload) {
     if (fresh.Status !== 'Open') {
       throwErr('CHECKIN_CLOSED', 'This check-in session is closed or has expired.');
     }
-    var expiresAt = new Date(Date.now() + ttl * 60000).toISOString();
+    assertCheckinWindowOpen(fresh.AttendanceDate, fresh.Session);
+    var expiresAt = checkinExpiresAt(fresh.AttendanceDate, fresh.Session, ttl).toISOString();
     updateObjectById('CheckinSessions', 'CheckinSessionID', fresh.CheckinSessionID, {
       ExpiresAt: expiresAt
     });

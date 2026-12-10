@@ -240,7 +240,7 @@ export function render(view, ctx) {
                   <td>${esc(r.subjectName)}</td>
                   <td>${esc(r.className)}</td>
                   <td>${esc(r.session)}</td>
-                  <td>${statusBadge(r.status)}</td>
+                  <td>${statusBadge(r.status)}${Number(r.lateMinutes) > 0 ? `<br><span class="muted small">${Number(r.lateMinutes)} min late</span>` : ''}</td>
                   <td class="row-actions">
                     <button class="btn btn-sm btn-ghost" data-edit="${esc(r.attendanceId)}">Edit</button>
                   </td>
@@ -355,8 +355,8 @@ export function render(view, ctx) {
       if (!records.length) { toast('Nothing to export.', 'error'); return; }
       downloadCSV(
         'attendance-report.csv',
-        ['Date', 'Student Code', 'Student', 'Subject', 'Class', 'Session', 'Status', 'Notes'],
-        records.map((r) => [r.attendanceDate, r.studentCode, r.studentName, r.subjectName, r.className, r.session, r.status, r.notes || ''])
+        ['Date', 'Student Code', 'Student', 'Subject', 'Class', 'Session', 'Status', 'Late Minutes', 'Notes'],
+        records.map((r) => [r.attendanceDate, r.studentCode, r.studentName, r.subjectName, r.className, r.session, r.status, Number(r.lateMinutes) || 0, r.notes || ''])
       );
       toast('Report exported.', 'success');
     } catch (err) {

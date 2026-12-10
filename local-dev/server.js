@@ -125,6 +125,14 @@ const sandbox = {
         .replace('HH', p(d.getUTCHours()))
         .replace('mm', p(d.getUTCMinutes()))
         .replace('ss', p(d.getUTCSeconds()));
+    },
+    parseDate: (value, tz, fmt) => {
+      const s = String(value);
+      const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+      if (m) return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)));
+      const d = new Date(s);
+      if (isNaN(d.getTime())) throw new Error('Invalid date: ' + s);
+      return d;
     }
   },
   LockService: { getScriptLock: () => ({ tryLock: () => true, waitLock: () => {}, releaseLock: () => {} }) },

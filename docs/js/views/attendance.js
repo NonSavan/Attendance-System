@@ -93,6 +93,7 @@ function build(view, ctx, assignments, years, semesters) {
     students: [],
     statuses: {},
     notes: {},
+    lateMinutes: {},
     saving: false,
     dirty: false
   };
@@ -222,9 +223,11 @@ function build(view, ctx, assignments, years, semesters) {
     state.students = sheet.students;
     state.statuses = {};
     state.notes = {};
+    state.lateMinutes = {};
     sheet.students.forEach((st) => {
       if (st.status) state.statuses[st.studentId] = st.status;
       if (st.notes) state.notes[st.studentId] = st.notes;
+      if (Number(st.lateMinutes) > 0) state.lateMinutes[st.studentId] = Number(st.lateMinutes);
     });
     state.sheet = sheet;
     renderSheet();
@@ -274,6 +277,7 @@ function build(view, ctx, assignments, years, semesters) {
 
   function rowHtml(st, i) {
     const current = state.statuses[st.studentId] || '';
+    const late = current === 'Late' ? (Number(state.lateMinutes[st.studentId]) || 0) : 0;
     return `<tr data-student="${esc(st.studentId)}">
       <td class="muted">${i + 1}</td>
       <td><span class="strong">${esc(st.fullName)}</span></td>
@@ -283,6 +287,7 @@ function build(view, ctx, assignments, years, semesters) {
           ${STATUSES.map((s) => `
             <button type="button" class="status-btn st-${s.toLowerCase()} ${current === s ? 'active' : ''}" data-status="${s}">${STATUS_LABEL[s]}</button>`).join('')}
         </div>
+        ${late > 0 ? `<span class="pill pill-late">${late} min late</span>` : ''}
       </td>
       <td><input class="note-input" data-note="${esc(st.studentId)}" value="${esc(state.notes[st.studentId] || '')}" placeholder="Optional note" /></td>
     </tr>`;
@@ -296,9 +301,23 @@ function build(view, ctx, assignments, years, semesters) {
         if (!btn) return;
         const row = btn.closest('tr');
         const studentId = row.getAttribute('data-student');
-        state.statuses[studentId] = btn.getAttribute('data-status');
+        const status = btn.getAttribute('data-status');
+        state.statuses[studentId] = status;
         state.dirty = true;
         row.querySelectorAll('.status-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        const cell = btn.closest('td');
+        let pill = cell ? cell.querySelector('.pill-late') : null;
+        const late = status === 'Late' ? (Number(state.lateMinutes[studentId]) || 0) : 0;
+        if (late > 0) {
+          if (!pill) {
+            pill = document.createElement('span');
+            pill.className = 'pill pill-late';
+            cell.appendChild(pill);
+          }
+          pill.textContent = late + ' min late';
+        } else if (pill) {
+          pill.remove();
+        }
         updateSummary();
       });
       body.addEventListener('input', (e) => {
@@ -373,7 +392,10 @@ function build(view, ctx, assignments, years, semesters) {
     const students = state.students.map((st) => ({
       studentCode: st.studentCode,
       fullName: st.fullName,
-      status: state.statuses[st.studentId] || ''
+      status: state.statuses[st.studentId] || '',
+      checkInAt: st.checkInAt || '',
+      checkOutAt: st.checkOutAt || '',
+      lateMinutes: Number(st.lateMinutes) || Number(state.lateMinutes[st.studentId]) || 0
     }));
     if (!students.length) {
       toast('No students to print.', 'error');
@@ -622,8 +644,12 @@ function build(view, ctx, assignments, years, semesters) {
   }
 
   function ttlOptionsHtml(selected) {
-    return QR_TTL_OPTIONS.map((m) =>
-      `<option value="${m}"${Number(selected) === m ? ' selected' : ''}>${ttlLabel(m)}</option>`).join('');
+    const current = Number(selected) || 0;
+    const custom = current > 0 && QR_TTL_OPTIONS.indexOf(current) === -1
+      ? `<option value="${current}" selected>${ttlLabel(current)}</option>`
+      : '';
+    return custom + QR_TTL_OPTIONS.map((m) =>
+      `<option value="${m}"${current === m ? ' selected' : ''}>${ttlLabel(m)}</option>`).join('');
   }
 
   function openQr() {
@@ -635,7 +661,7 @@ function build(view, ctx, assignments, years, semesters) {
         <label class="field"><span>Scan window</span>
           <select id="qrTtl">${ttlOptionsHtml(lastQrTtl)}</select>
         </label>
-        <p class="qr-hint"><strong>Evening sessions:</strong> use Session “Evening”. Scans through 5:45 PM are on time; later scans are Late by the minutes since 5:30 PM — pick a longer window (e.g. 1 hour) so late students can still scan.</p>
+        <p class="qr-hint"><strong>Evening sessions:</strong> use Session “Evening”. Scans through 5:45 PM are on time; later scans are Late by the minutes since 5:30 PM. Check-in closes automatically at 8:30 PM.</p>
         <div class="modal-actions">
           <button type="button" class="btn btn-primary" id="qrStart">Start check-in</button>
         </div>

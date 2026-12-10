@@ -86,7 +86,7 @@ function attendanceHtml(data, ctx) {
                   <td>${esc(formatDate(r.attendanceDate))}</td>
                   <td>${esc(r.subjectName)}</td>
                   <td>${esc(r.session)}</td>
-                  <td>${statusBadge(r.status)}</td>
+                  <td>${statusBadge(r.status)}${Number(r.lateMinutes) > 0 ? `<br><span class="muted small">${Number(r.lateMinutes)} min late</span>` : ''}</td>
                   <td class="muted">${esc(r.notes || '—')}</td>
                 </tr>`).join('')}
             </tbody>

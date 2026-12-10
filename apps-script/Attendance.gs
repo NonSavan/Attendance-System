@@ -15,6 +15,26 @@ function attendanceKey(studentId, subjectId, classId, date, sessionName) {
 }
 
 /**
+ * Map AttendanceID -> earliest approved self check-in time. The report uses
+ * it for the "time in" column; records marked by hand fall back to CreatedAt.
+ */
+function approvedCheckinTimes() {
+  var map = {};
+  readTable('CheckinRequests').forEach(function (q) {
+    if (q.Status !== 'Approved' || !q.AttendanceID) return;
+    var key = String(q.AttendanceID);
+    if (!map[key] || String(q.RequestedAt) < map[key]) map[key] = q.RequestedAt;
+  });
+  return map;
+}
+
+/** Read "16 min late" from an attendance note written by the QR flow. */
+function lateMinutesFromNote(notes) {
+  var m = String(notes || '').match(/(\d+)\s*min(?:ute)?s?\s*late/i);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+/**
  * Load everything the marking screen needs: the assignment, its students
  * and any already-saved attendance for the chosen date/session.
  */
@@ -41,11 +61,20 @@ function getAttendanceSheet(session, payload) {
 
   var recordMap = {};
   records.forEach(function (r) { recordMap[String(r.StudentID)] = r; });
+  var checkinMap = approvedCheckinTimes();
 
   var summary = { present: 0, absent: 0, late: 0, excused: 0, unmarked: 0 };
   var merged = students.map(function (s) {
     var rec = recordMap[String(s.studentId)];
     var status = rec ? rec.Status : '';
+    var attendanceId = rec ? rec.AttendanceID : '';
+    var attended = status === 'Present' || status === 'Late';
+    var approvedAt = checkinMap[String(attendanceId)] || '';
+    var lateMinutes = 0;
+    if (status === 'Late') {
+      lateMinutes = (approvedAt ? checkinLateMinutes(sessionName, approvedAt) : 0) ||
+        lateMinutesFromNote(rec ? rec.Notes : '');
+    }
     if (status === 'Present') summary.present++;
     else if (status === 'Absent') summary.absent++;
     else if (status === 'Late') summary.late++;
@@ -53,7 +82,10 @@ function getAttendanceSheet(session, payload) {
     else summary.unmarked++;
     return {
       studentId: s.studentId, studentCode: s.studentCode, fullName: s.fullName, gender: s.gender,
-      status: status, notes: rec ? rec.Notes : '', attendanceId: rec ? rec.AttendanceID : ''
+      status: status, notes: rec ? rec.Notes : '', attendanceId: attendanceId,
+      checkInAt: attended ? (approvedAt || (rec && rec.CreatedAt) || '') : '',
+      checkOutAt: '',
+      lateMinutes: lateMinutes
     };
   });
 
@@ -331,12 +363,20 @@ function getAttendanceHistory(session, payload) {
     var subjectMap = indexBy(readTable('Subjects'), 'SubjectID');
     var classMap = indexBy(readTable('Classes'), 'ClassID');
     var lecturerMap = indexBy(readTable('Lecturers'), 'LecturerID');
+    var checkinMap = approvedCheckinTimes();
 
     paged = pageRecords.map(function (r) {
       var stu = studentMap[String(r.StudentID)];
       var sub = subjectMap[String(r.SubjectID)];
       var cls = classMap[String(r.ClassID)];
       var lec = lecturerMap[String(r.LecturerID)];
+      var attended = r.Status === 'Present' || r.Status === 'Late';
+      var approvedAt = checkinMap[String(r.AttendanceID)] || '';
+      var lateMinutes = 0;
+      if (r.Status === 'Late') {
+        lateMinutes = (approvedAt ? checkinLateMinutes(r.Session || 'Regular', approvedAt) : 0) ||
+          lateMinutesFromNote(r.Notes);
+      }
       return {
         attendanceId: r.AttendanceID,
         attendanceDate: toDateStr(r.AttendanceDate),
@@ -352,6 +392,9 @@ function getAttendanceHistory(session, payload) {
         classId: r.ClassID,
         className: cls ? cls.ClassName : '',
         lecturerName: lec ? lec.FullName : '',
+        checkInAt: attended ? (approvedAt || r.CreatedAt || '') : '',
+        checkOutAt: '',
+        lateMinutes: lateMinutes,
         updatedAt: r.UpdatedAt
       };
     });
