@@ -404,6 +404,7 @@ function build(view, ctx, assignments, years, semesters) {
     printAttendanceReport({
       faculty: CONFIG.FACULTY_NAME,
       major: a.majorName || '',
+      yearLabel: state.yearsMap[a.yearId] || a.yearLabel || '',
       className: a.className,
       subjectName: a.subjectName,
       date: state.date,

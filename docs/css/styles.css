@@ -297,6 +297,17 @@ button { font-family: inherit; }
 .tab:hover { border-color: #c7d2e5; }
 .tab.active { background: var(--navy); color: #fff; border-color: var(--navy); }
 
+/* ---------- Backup ---------- */
+.backup-body p { margin-bottom: 12px; }
+.backup-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 4px; }
+.backup-ok {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 14px; padding: 12px 14px; border-radius: 10px;
+  background: var(--green-bg, #ecfdf3); color: #166534; font-size: 13.5px;
+}
+.backup-ok strong { font-weight: 700; }
+.backup-ok .btn { margin-left: auto; }
+
 /* ---------- Profile ---------- */
 .profile-rows { display: flex; flex-direction: column; gap: 2px; }
 .profile-row { display: flex; justify-content: space-between; gap: 16px; padding: 13px 0; border-bottom: 1px solid #f1f4f9; font-size: 14px; }

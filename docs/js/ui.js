@@ -92,9 +92,28 @@ export function modal({ title, body, wide = false }) {
       <div class="modal-body">${body}</div>
     </div>`;
   document.body.appendChild(overlay);
-  const close = () => overlay.remove();
+
+  let closed = false;
+  const onKey = (e) => { if (e.key === 'Escape' || e.key === 'Esc') close(); };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey);
+    overlay.remove();
+  };
+
   overlay.querySelector('.modal-close').addEventListener('click', close);
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  // Click the dimmed backdrop to close. We require the press to have started on
+  // the backdrop (pointerdown) and check the exact target, because a button's
+  // own handler can replace the DOM mid-event and detach the event target —
+  // `closest('.modal')` would then wrongly report the click as "outside".
+  let backdropPressed = false;
+  overlay.addEventListener('pointerdown', (e) => { backdropPressed = e.target === overlay; });
+  overlay.addEventListener('click', (e) => {
+    if (backdropPressed && e.target === overlay) close();
+    backdropPressed = false;
+  });
+  document.addEventListener('keydown', onKey);
   return { overlay, body: overlay.querySelector('.modal-body'), close };
 }
 

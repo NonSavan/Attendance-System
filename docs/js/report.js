@@ -42,9 +42,14 @@ const STYLES = `
   .sheet + .sheet { margin-top: 12px; }
 
   .rpt-title {
-    margin: 0 0 7px; font-size: 20px; line-height: 1.45; font-weight: 700; color: #111827;
+    margin: 0 0 4px; font-size: 20px; line-height: 1.45; font-weight: 700; color: #111827;
   }
   .rpt-title .rpt-sched { font-weight: 700; }
+  .rpt-sub {
+    margin: 0 0 8px; font-size: 14px; line-height: 1.6; color: #374151;
+  }
+  .rpt-sub b { color: #111827; font-weight: 700; }
+  .rpt-sub .sep { color: #9ca3af; padding: 0 7px; }
 
   .rpt-meta {
     display: flex; align-items: baseline; justify-content: space-between; gap: 20px;
@@ -153,13 +158,12 @@ function sortStudents(students) {
   });
 }
 
-function tableRows(students, subjectLabel) {
+function tableRows(students) {
   return sortStudents(students).map((s, i) => `
     <tr>
       <td class="c">${i + 1}</td>
       <td class="name">${esc(s.fullName || '')}</td>
       <td>${esc(s.studentCode || '-')}</td>
-      <td>${esc(subjectLabel || '-')}</td>
       <td class="c">${esc(isAttended(s.status) ? formatTime(s.checkInAt) : '-')}</td>
       <td class="c">${esc(formatTime(s.checkOutAt))}</td>
       <td class="status">${esc(statusLabel(s.status, s.lateMinutes))}</td>
@@ -176,11 +180,17 @@ function renderSheet(opts) {
   const students = opts.students || [];
   const schedule = opts.schedule === undefined ? scheduleFor(opts.session) : opts.schedule;
   const summary = summaryOf(students);
-  const subjectLabel = opts.subjectName || opts.className || '';
+
+  const subParts = [];
+  if (opts.major) subParts.push(`<span>ជំនាញ:</span> <b>${esc(opts.major)}</b>`);
+  if (opts.yearLabel) subParts.push(`<span>ជំនាន់:</span> <b>${esc(opts.yearLabel)}</b>`);
+  if (opts.className) subParts.push(`<span>ថ្នាក់:</span> <b>${esc(opts.className)}</b>`);
+  if (opts.subjectName) subParts.push(`<span>មុខវិជ្ជា:</span> <b>${esc(opts.subjectName)}</b>`);
 
   return `
   <section class="sheet">
     <h1 class="rpt-title">${esc(TITLE)}${schedule ? ` <span class="rpt-sched">(${esc(schedule)})</span>` : ''}</h1>
+    ${subParts.length ? `<div class="rpt-sub">${subParts.join('<span class="sep">|</span>')}</div>` : ''}
     <div class="rpt-meta">
       <div class="rpt-date"><span>កាលបរិច្ឆេទ:</span> <b>${esc(isoDate(opts.date))}</b></div>
       <div class="rpt-summary">សរុប <b>${summary.total}</b> នាក់ <span class="sep">|</span> ចូល <b>${summary.in}</b> <span class="sep">|</span> ចេញ <b>${summary.out}</b></div>
@@ -189,21 +199,20 @@ function renderSheet(opts) {
 
     <table class="rpt-table">
       <colgroup>
-        <col style="width:6%"><col style="width:21%"><col style="width:15%"><col style="width:19%">
-        <col style="width:12%"><col style="width:13%"><col style="width:14%">
+        <col style="width:6%"><col style="width:27%"><col style="width:19%">
+        <col style="width:16%"><col style="width:16%"><col style="width:16%">
       </colgroup>
       <thead>
         <tr>
           <th class="c">#</th>
           <th>ឈ្មោះសិស្ស</th>
           <th>លេខសម្គាល់</th>
-          <th>ថ្នាក់ / មុខវិជ្ជា</th>
           <th class="c">ម៉ោងចូល</th>
           <th class="c">ម៉ោងចេញ</th>
           <th>ស្ថានភាព</th>
         </tr>
       </thead>
-      <tbody>${tableRows(students, subjectLabel)}</tbody>
+      <tbody>${tableRows(students)}</tbody>
     </table>
   </section>`;
 }
@@ -289,6 +298,7 @@ export function printAttendanceReport(opts) {
     title: TITLE,
     faculty: opts.faculty,
     major: opts.major,
+    yearLabel: opts.yearLabel,
     className: opts.className,
     subjectName: opts.subjectName,
     date: opts.date,
@@ -343,6 +353,7 @@ export function printRecordsReport(opts) {
       title: TITLE,
       faculty: opts.faculty,
       major: (a && a.majorName) || opts.major || '—',
+      yearLabel: (a && a.yearLabel) || opts.yearLabel || '',
       className: g.className,
       subjectName: g.subjectName,
       date: g.date,

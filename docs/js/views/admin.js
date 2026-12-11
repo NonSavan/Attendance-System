@@ -14,25 +14,27 @@ const ENTITY_UI = [
     cols: [
       { f: 'MajorCode', l: 'Code' },
       { f: 'MajorName', l: 'Name' },
+      { f: 'Generation', l: 'Generation', gen: true },
       { f: 'Description', l: 'Description' }
     ],
     fields: [
       { name: 'MajorCode', label: 'Major code', type: 'text' },
       { name: 'MajorName', label: 'Major name', type: 'text' },
+      { name: 'Generation', label: 'Generation (academic year)', type: 'text', placeholder: 'e.g. 2025-2026', generation: true },
       { name: 'Description', label: 'Description', type: 'text' }
     ]
   },
   {
-    key: 'academicYears', label: 'Academic Years',
+    key: 'academicYears', label: 'Generations',
     cols: [
       { f: 'MajorID', l: 'Major', map: 'major' },
-      { f: 'YearLabel', l: 'Year' },
+      { f: 'YearLabel', l: 'Generation' },
       { f: 'StartDate', l: 'Start' },
       { f: 'EndDate', l: 'End' }
     ],
     fields: [
       { name: 'MajorID', label: 'Major', type: 'select', ref: 'majors' },
-      { name: 'YearLabel', label: 'Year label', type: 'text', placeholder: 'e.g. 2025-2026' },
+      { name: 'YearLabel', label: 'Generation label', type: 'text', placeholder: 'e.g. 2025-2026' },
       { name: 'StartDate', label: 'Start date', type: 'date' },
       { name: 'EndDate', label: 'End date', type: 'date' }
     ]
@@ -179,6 +181,7 @@ export async function render(view, ctx) {
     </div>
     <div class="tabs" id="adminTabs">
       ${ENTITY_UI.map((e) => `<button class="tab" data-key="${e.key}">${esc(e.label)}</button>`).join('')}
+      <button class="tab" data-key="backup">Backup</button>
     </div>
     <div id="entityArea"></div>`;
 
@@ -224,8 +227,84 @@ export async function render(view, ctx) {
     tabs.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.getAttribute('data-key') === activeKey));
   }
 
+  async function renderBackup() {
+    area.innerHTML = loading('Loading backup settings…');
+    let info;
+    try {
+      info = await api.getBackupInfo();
+    } catch (err) {
+      ctx.fail(err);
+      area.innerHTML = emptyState('Unable to load backup settings.', 'Check your connection and try again.');
+      return;
+    }
+    if (activeKey !== 'backup') return; // user switched tabs while loading
+
+    const counts = info.counts || {};
+    const sheetNames = info.sheets || [];
+    const totalRows = sheetNames.reduce((n, k) => n + (Number(counts[k]) || 0), 0);
+    const lastText = info.lastBackupAt
+      ? 'Last backup ' + formatWhen(info.lastBackupAt) + ' · ' + info.lastBackupSheets + ' sheets · ' + info.lastBackupRows + ' rows'
+      : 'No backup has been run yet.';
+
+    area.innerHTML = `
+      <section class="card">
+        <div class="card-head">
+          <h3>Database backup</h3>
+          <span class="muted small">${sheetNames.length} sheets · ${totalRows} rows</span>
+        </div>
+        <div class="backup-body">
+          <p class="muted">Copies every table (except active login sessions) into a separate Google Sheet. On each run the same-named tabs there are replaced, and a <code>_BackupMeta</code> tab records when and by whom the backup ran.</p>
+          <label class="field"><span>Destination Google Sheet (ID or URL)</span>
+            <input id="backupTarget" type="text" placeholder="https://docs.google.com/spreadsheets/d/…/edit" value="${esc(info.configuredId || '')}" />
+          </label>
+          <p class="muted small">The Apps Script owner must be able to edit that spreadsheet. The live database itself is rejected.</p>
+          <div class="backup-actions">
+            <button class="btn btn-primary" id="runBackup">Back up now</button>
+            <span class="muted small" id="backupStatus">${esc(lastText)}</span>
+          </div>
+          <div id="backupResult"></div>
+        </div>
+      </section>`;
+
+    const input = area.querySelector('#backupTarget');
+    const btn = area.querySelector('#runBackup');
+    const status = area.querySelector('#backupStatus');
+    const result = area.querySelector('#backupResult');
+
+    btn.addEventListener('click', async () => {
+      const target = input.value.trim();
+      if (!target) { toast('Enter the destination Google Sheet ID or URL.', 'error'); input.focus(); return; }
+      btn.disabled = true;
+      btn.textContent = 'Backing up…';
+      status.textContent = 'Copying tables — this can take a few seconds…';
+      result.innerHTML = '';
+      try {
+        const res = await api.backupDatabase({ spreadsheetId: target });
+        btn.disabled = false;
+        btn.textContent = 'Back up now';
+        toast('Database backed up successfully.', 'success');
+        status.textContent = 'Last backup ' + formatWhen(res.backedUpAt) + ' · ' + res.sheets + ' sheets · ' + res.rows + ' rows';
+        const link = res.spreadsheetUrl
+          ? `<a class="btn btn-sm btn-ghost" href="${esc(res.spreadsheetUrl)}" target="_blank" rel="noopener">Open backup sheet</a>`
+          : '';
+        result.innerHTML = `
+          <div class="backup-ok">
+            <strong>Backup complete.</strong>
+            <span>${esc(res.sheets)} tables · ${esc(res.rows)} rows copied.</span>
+            ${link}
+          </div>`;
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Back up now';
+        status.textContent = '';
+        ctx.fail(err);
+      }
+    });
+  }
+
   function renderEntity() {
     renderTabs();
+    if (activeKey === 'backup') { renderBackup(); return; }
     const ui = ENTITY_UI.find((e) => e.key === activeKey);
     const payload = { entity: ui.key };
     const cached = readCache('adminList', payload);
@@ -290,13 +369,48 @@ export async function render(view, ctx) {
     }).catch(() => null);
   }
 
+  /** Create or update the academic year (generation) that belongs to a major. */
+  async function saveMajorGeneration(majorId, label) {
+    const value = String(label || '').trim();
+    if (!majorId || !value) return;
+    const existing = (lists.years || []).filter((y) => String(y.majorId) === String(majorId));
+    if (existing.length) {
+      const y = existing[0];
+      await api.adminSave('academicYears', y.yearId, {
+        MajorID: majorId,
+        YearLabel: value,
+        StartDate: y.startDate || '',
+        EndDate: y.endDate || '',
+        Active: y.active !== false
+      });
+    } else {
+      await api.adminSave('academicYears', null, {
+        MajorID: majorId,
+        YearLabel: value,
+        Active: true
+      });
+    }
+  }
+
   function openForm(ui, row) {
     const isEdit = !!row;
-    const body = ui.fields.map((f) => fieldHtml(f, row, lists)).join('') +
+    const genField = ui.fields.find((f) => f.generation) || null;
+    const formRow = row ? Object.assign({}, row) : null;
+    const existingYears = row
+      ? (lists.years || []).filter((y) => String(y.majorId) === String(row.MajorID))
+      : [];
+    const multipleGenerations = existingYears.length > 1;
+    if (genField && row && existingYears.length) formRow[genField.name] = existingYears[0].yearLabel;
+    const body = ui.fields.map((f) => fieldHtml(f, formRow, lists)).join('') +
       (ui.password
         ? `<label class="field"><span>${isEdit ? 'New password (leave blank to keep)' : 'Password'}</span>
              <input type="password" id="fld_password" autocomplete="new-password" ${isEdit ? '' : 'required'} />
            </label>`
+        : '') +
+      (genField
+        ? `<p class="muted small">${multipleGenerations
+          ? 'This major has multiple generations — edit them in the Generations tab.'
+          : "This sets the major's generation (its academic year, e.g. 2025-2026). Reports show it under the major."}</p>`
         : '') +
       `<label class="field field-check"><input type="checkbox" id="fld_Active" ${!row || row.Active ? 'checked' : ''} /> <span>Active</span></label>
        <div class="modal-actions">
@@ -321,15 +435,29 @@ export async function render(view, ctx) {
 
       btn.disabled = true;
       btn.textContent = 'Saving…';
+      let genError = null;
       try {
         const id = isEdit ? row[idFieldOf(ui.key)] : null;
-        await api.adminSave(ui.key, id, record);
+        const saved = await api.adminSave(ui.key, id, record);
+        if (genField) {
+          try {
+            if (multipleGenerations) {
+              // Managed from the Generations tab; don't overwrite one of many.
+            } else {
+              const majorId = isEdit ? row.MajorID : (saved && saved.MajorID);
+              await saveMajorGeneration(majorId, record[genField.name]);
+            }
+          } catch (err) {
+            genError = err;
+          }
+        }
         m.close();
         invalidateCache();
         toast(singular(ui.label) + (isEdit ? ' updated.' : ' created.'), 'success');
         // Reload reference lists so new values appear in other forms.
         await refreshLists();
         renderEntity();
+        if (genError) ctx.fail(genError);
       } catch (err) {
         btn.disabled = false;
         btn.textContent = isEdit ? 'Save changes' : 'Create';
@@ -353,6 +481,13 @@ export async function render(view, ctx) {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+function formatWhen(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return String(value);
+  return d.toLocaleString();
+}
+
 function singular(label) {
   if (label.endsWith('ies')) return label.slice(0, -3) + 'y';
   if (label.endsWith('s')) return label.slice(0, -1);
@@ -368,9 +503,14 @@ function idFieldOf(key) {
 }
 
 function buildMaps(lists) {
-  const m = { major: {}, year: {}, semester: {}, class: {}, subject: {}, lecturer: {}, student: {}, linked: {}, people: [] };
+  const m = { major: {}, year: {}, semester: {}, class: {}, subject: {}, lecturer: {}, student: {}, linked: {}, people: [], generationByMajor: {} };
   lists.majors.forEach((x) => { m.major[x.majorId] = x.majorName; });
-  lists.years.forEach((x) => { m.year[x.yearId] = x.yearLabel; });
+  lists.years.forEach((x) => {
+    m.year[x.yearId] = x.yearLabel;
+    if (x.majorId) {
+      (m.generationByMajor[x.majorId] = m.generationByMajor[x.majorId] || []).push(x.yearLabel);
+    }
+  });
   lists.semesters.forEach((x) => { m.semester[x.semesterId] = x.semesterName; });
   lists.classes.forEach((x) => { m.class[x.classId] = x.className; });
   lists.subjects.forEach((x) => { m.subject[x.subjectId] = x.subjectName; });
@@ -380,6 +520,10 @@ function buildMaps(lists) {
 }
 
 function cell(col, row, maps) {
+  if (col.gen) {
+    const list = maps.generationByMajor[row.MajorID] || [];
+    return esc(list.length ? list.join(', ') : '—');
+  }
   const raw = row[col.f];
   if (col.map && raw) return esc(maps[col.map][raw] || raw);
   if (raw === true) return 'Yes';

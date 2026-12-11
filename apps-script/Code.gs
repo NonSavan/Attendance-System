@@ -75,7 +75,11 @@ var ROUTES = {
   adminList: { roles: ['Admin'], handler: function (s, p) { return adminList(s, p); } },
   adminGet: { roles: ['Admin'], handler: function (s, p) { return adminGet(s, p); } },
   adminSave: { roles: ['Admin'], handler: function (s, p) { return adminSave(s, p); } },
-  adminDeactivate: { roles: ['Admin'], handler: function (s, p) { return adminDeactivate(s, p); } }
+  adminDeactivate: { roles: ['Admin'], handler: function (s, p) { return adminDeactivate(s, p); } },
+
+  // Backup to a separate Google Sheet
+  getBackupInfo: { roles: ['Admin'], handler: function (s, p) { return getBackupInfo(s, p); } },
+  backupDatabase: { roles: ['Admin'], handler: function (s, p) { return backupDatabase(s, p); } }
 };
 
 function route(req) {

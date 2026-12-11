@@ -46,6 +46,8 @@ function getAttendanceReport(session, payload) {
 
   var subjects = readTable('Subjects');
   var classes = readTable('Classes');
+  var majors = readTable('Majors');
+  var years = readTable('AcademicYears');
 
   var groups = {};
   records.forEach(function (r) {
@@ -58,10 +60,14 @@ function getAttendanceReport(session, payload) {
     var recs = groups[key];
     var sub = byId(subjects, 'SubjectID', recs[0].SubjectID) || {};
     var cls = byId(classes, 'ClassID', recs[0].ClassID) || {};
+    var maj = byId(majors, 'MajorID', recs[0].MajorID) || {};
+    var yr = byId(years, 'YearID', recs[0].YearID) || {};
     var agg = aggregate(recs);
     return {
       subjectId: recs[0].SubjectID, subjectName: sub.SubjectName || '', subjectCode: sub.SubjectCode || '',
       classId: recs[0].ClassID, className: cls.ClassName || '',
+      majorId: recs[0].MajorID, majorName: maj.MajorName || '',
+      yearId: recs[0].YearID, yearLabel: yr.YearLabel || '',
       total: agg.total, present: agg.present, absent: agg.absent, late: agg.late,
       excused: agg.excused, attended: agg.attended, rate: agg.rate
     };

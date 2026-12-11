@@ -140,6 +140,9 @@ export const api = {
   updateCheckinDuration: (p) => call('updateCheckinDuration', p),
   closeCheckin: (p) => call('closeCheckin', p),
 
+  getBackupInfo: () => call('getBackupInfo'),
+  backupDatabase: (p) => call('backupDatabase', p),
+
   adminList: (entity, filters) => call('adminList', { entity, filters }),
   adminGet: (entity, id) => call('adminGet', { entity, id }),
   adminSave: (entity, id, record) => call('adminSave', { entity, id, record }),

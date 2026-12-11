@@ -42,13 +42,14 @@ them with the correct headers.
    | `Reports.gs` | `apps-script/Reports.gs` |
    | `Dashboard.gs` | `apps-script/Dashboard.gs` |
    | `Admin.gs` | `apps-script/Admin.gs` |
+   | `Backup.gs` | `apps-script/Backup.gs` |
    | `Setup.gs` | `apps-script/Setup.gs` |
 
 > **Fastest / most error-proof path:** use the single bundled file
 > `apps-script/ALL_IN_ONE.gs`. Delete **every** existing script file in the
 > project (including any `*.gs.gs` or `appsscript.json.gs`), create **one**
 > script named `Code`, and paste the whole `ALL_IN_ONE.gs` into it. It contains
-> all eleven modules in the correct order and passes the same test suite. Never add
+> all twelve modules in the correct order and passes the same test suite. Never add
 > `appsscript.json` as a *script* file — it is special (see step 4).
 
 4. Open **Project Settings** (gear icon) → enable
@@ -362,3 +363,22 @@ No Drive, Gmail, or external scopes are needed.
 - In the Sheet: **File → Version history** gives automatic revisions.
 - Periodically **File → Make a copy** to snapshot the database.
 - Never make the Sheet public; the script account is the only writer.
+
+**Copy the database into another Google Sheet (Admin → Backup)**
+
+1. Create a second spreadsheet (e.g. `UAMS Backups`) and keep it private.
+2. Sign in as an **Administrator**, open **Administration → Backup**.
+3. Paste the destination spreadsheet's **URL or ID** and click **Back up now**.
+   The destination is remembered for the next run.
+4. Every run replaces the same-named tabs (`Majors`, `Students`, `Attendance`,
+   …) in the destination and writes a `_BackupMeta` tab with the timestamp,
+   the admin who ran it, and row counts.
+5. Active login `Sessions` are intentionally **not** copied.
+
+> The Apps Script runs as the account that deployed it, so that account — not
+> the admin clicking the button — must have **edit access** to the backup sheet.
+> The live database itself is rejected as a destination.
+>
+> The destination can also be fixed ahead of time with the Script Property
+> `BACKUP_SPREADSHEET_ID` (Project Settings → Script Properties). The value is
+> a spreadsheet ID, not a URL.

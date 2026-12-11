@@ -74,16 +74,39 @@ function makeSheet(name, initialRows) {
       };
     },
     setFrozenRows() { return this; },
-    deleteRow(r) { rows.splice(r - 1, 1); }
+    deleteRow(r) { rows.splice(r - 1, 1); },
+    clearContents() { rows.length = 0; return this; },
+    clear() { rows.length = 0; return this; },
+    getName() { return name; }
   };
   return sheet;
 }
 
-const spreadsheet = {
-  sheets: [],
-  getSheetByName(name) { return spreadsheet.sheets.find((s) => s.name === name) || null; },
-  insertSheet(name) { const s = makeSheet(name); spreadsheet.sheets.push(s); return s; }
-};
+function makeSpreadsheet(name, id) {
+  const ss = {
+    name: name || 'Untitled',
+    id: id || '',
+    sheets: [],
+    getName() { return ss.name; },
+    getId() { return ss.id; },
+    getUrl() { return ss.id ? 'https://docs.google.com/spreadsheets/d/' + ss.id + '/edit' : ''; },
+    getSheetByName(sheetName) { return ss.sheets.find((s) => s.name === sheetName) || null; },
+    getSheets() { return ss.sheets.slice(); },
+    insertSheet(sheetName) { const s = makeSheet(sheetName); ss.sheets.push(s); return s; }
+  };
+  return ss;
+}
+
+// The live database. It has no id locally (the real app reads SPREADSHEET_ID).
+const spreadsheet = makeSpreadsheet('(local mock)', '');
+
+// Backup destinations keyed by spreadsheet id, persisted alongside the data.
+const backupSpreadsheets = new Map();
+
+function getSpreadsheetById(id) {
+  if (!backupSpreadsheets.has(id)) backupSpreadsheets.set(id, makeSpreadsheet('Backup ' + id, id));
+  return backupSpreadsheets.get(id);
+}
 
 const cacheStore = new Map();
 const cache = {
@@ -91,6 +114,9 @@ const cache = {
   put(k, v) { cacheStore.set(k, v); },
   remove(k) { cacheStore.delete(k); }
 };
+
+// Script Properties, used by the backup feature to remember the destination.
+const scriptProperties = new Map();
 
 function asBuffer(x) {
   if (Array.isArray(x)) return Buffer.from(x.map((b) => b & 0xFF));
@@ -102,9 +128,21 @@ const sandbox = {
   Logger: { log: (...a) => console.log('[Logger]', ...a) },
   SpreadsheetApp: {
     getActiveSpreadsheet: () => spreadsheet,
-    openById: () => spreadsheet
+    openById: (id) => getSpreadsheetById(String(id)),
+    create: (name) => {
+      const id = crypto.randomUUID().replace(/-/g, '').slice(0, 24);
+      const ss = makeSpreadsheet(name || 'Untitled', id);
+      backupSpreadsheets.set(id, ss);
+      return ss;
+    }
   },
-  PropertiesService: { getScriptProperties: () => ({ getProperty: () => '' }) },
+  PropertiesService: {
+    getScriptProperties: () => ({
+      getProperty: (k) => (scriptProperties.has(k) ? scriptProperties.get(k) : ''),
+      setProperty: (k, v) => { scriptProperties.set(k, String(v)); },
+      deleteProperty: (k) => { scriptProperties.delete(k); }
+    })
+  },
   Session: { getScriptTimeZone: () => 'UTC' },
   Utilities: {
     getUuid: () => crypto.randomUUID(),
@@ -148,7 +186,7 @@ const sandbox = {
 };
 
 /* Load and evaluate the real backend .gs files in one shared scope. */
-const FILES = ['Config', 'Utils', 'Auth', 'Data', 'Attendance', 'Checkin', 'Reports', 'Dashboard', 'Admin', 'Setup', 'Code'];
+const FILES = ['Config', 'Utils', 'Auth', 'Data', 'Attendance', 'Checkin', 'Reports', 'Dashboard', 'Admin', 'Backup', 'Setup', 'Code'];
 const source = FILES
   .map((name) => fs.readFileSync(path.join(CODE_DIR, name + '.gs'), 'utf8'))
   .join('\n;\n');
@@ -162,7 +200,19 @@ function loadState() {
   if (!fs.existsSync(DATA_FILE)) return false;
   try {
     const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    spreadsheet.name = data.name || '(local mock)';
+    spreadsheet.id = data.id || '';
     spreadsheet.sheets = (data.sheets || []).map((s) => makeSheet(s.name, s.rows));
+
+    backupSpreadsheets.clear();
+    (data.backups || []).forEach((b) => {
+      const ss = makeSpreadsheet(b.name, b.id);
+      ss.sheets = (b.sheets || []).map((s) => makeSheet(s.name, s.rows));
+      if (b.id) backupSpreadsheets.set(String(b.id), ss);
+    });
+
+    scriptProperties.clear();
+    Object.keys(data.properties || {}).forEach((k) => { scriptProperties.set(k, String(data.properties[k])); });
     return true;
   } catch (e) {
     console.error('Could not load data.json, starting fresh:', e.message);
@@ -171,7 +221,18 @@ function loadState() {
 }
 
 function saveState() {
-  const data = { savedAt: new Date().toISOString(), sheets: spreadsheet.sheets.map((s) => ({ name: s.name, rows: s.rows })) };
+  const data = {
+    savedAt: new Date().toISOString(),
+    name: spreadsheet.name,
+    id: spreadsheet.id,
+    sheets: spreadsheet.sheets.map((s) => ({ name: s.name, rows: s.rows })),
+    backups: Array.from(backupSpreadsheets.values()).map((ss) => ({
+      name: ss.name,
+      id: ss.id,
+      sheets: ss.sheets.map((s) => ({ name: s.name, rows: s.rows }))
+    })),
+    properties: Object.fromEntries(scriptProperties)
+  };
   fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
 }
 

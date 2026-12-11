@@ -6,7 +6,7 @@ import { CONFIG } from './config.js';
 import { api } from './api.js';
 import { getSession, setSession, clearSession, isAuthed, getUser } from './store.js';
 import { prefetch, clearCache } from './cache.js';
-import { toast, esc } from './ui.js';
+import { toast, esc, confirmDialog } from './ui.js';
 import * as loginView from './views/login.js';
 import * as dashboardView from './views/dashboard.js';
 import * as attendanceView from './views/attendance.js';
@@ -175,7 +175,13 @@ function renderApp() {
       </div>
     </div>`;
 
-  document.getElementById('logoutBtn').addEventListener('click', doLogout);
+  document.getElementById('logoutBtn').addEventListener('click', () => {
+    confirmDialog('Are you sure you want to log out? You will need to log in again.', {
+      title: 'Log out',
+      confirmText: 'Log out',
+      danger: true
+    }).then((ok) => { if (ok) doLogout(); });
+  });
   document.getElementById('menuBtn').addEventListener('click', () => {
     document.getElementById('sidebar').classList.toggle('open');
   });

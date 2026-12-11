@@ -131,11 +131,11 @@ export function render(view, ctx) {
         ${rows.length ? `
         <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th>Subject</th><th>Class</th><th>Records</th><th>Present</th><th>Absent</th><th>Late</th><th>Excused</th><th>Rate</th></tr></thead>
+            <thead><tr><th>Subject</th><th>Class</th><th>Generation</th><th>Records</th><th>Present</th><th>Absent</th><th>Late</th><th>Excused</th><th>Rate</th></tr></thead>
             <tbody>
               ${rows.map((r) => `
                 <tr>
-                  <td>${esc(r.subjectName)}</td><td>${esc(r.className)}</td><td>${r.total}</td>
+                  <td>${esc(r.subjectName)}</td><td>${esc(r.className)}</td><td>${esc(r.yearLabel || '—')}</td><td>${r.total}</td>
                   <td>${r.present}</td><td>${r.absent}</td><td>${r.late}</td><td>${r.excused}</td>
                   <td><span class="rate ${rateClass(r.rate)}">${pct(r.rate)}</span></td>
                 </tr>`).join('')}
@@ -380,7 +380,8 @@ export function render(view, ctx) {
         records,
         assignments,
         faculty: CONFIG.FACULTY_NAME,
-        major: sample && sample.majorName ? sample.majorName : '—'
+        major: sample && sample.majorName ? sample.majorName : '—',
+        yearLabel: sample && sample.yearLabel ? sample.yearLabel : ''
       });
     } catch (err) {
       ctx.fail(err);

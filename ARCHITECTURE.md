@@ -98,7 +98,7 @@ history is preserved.
 |---|---|---|
 | YearID | text | PK |
 | MajorID | text | FK → Majors |
-| YearLabel | text | e.g. `2025-2026` |
+| YearLabel | text | generation label, e.g. `2025-2026` |
 | StartDate / EndDate | date | |
 | Active | bool | |
 | CreatedAt | ISO | |
@@ -406,6 +406,8 @@ protected action. The frontend only hides UI; it is never trusted.
 | `adminGet` | Admin | `entity,id` | row |
 | `adminSave` | Admin | `entity,id?,record` | saved row |
 | `adminDeactivate` | Admin | `entity,id` | `deactivated` |
+| `getBackupInfo` | Admin | — | configured destination, last backup info, per-sheet counts |
+| `backupDatabase` | Admin | `spreadsheetId` (ID or full URL) | destination URL, timestamp, sheet/row counts |
 
 **Scoping built into the backend**
 
@@ -440,8 +442,11 @@ other major in the UI without touching source code.
 
 ## 8. Future expansion
 
-- **New major:** Admin → Majors → Add. Then add its academic years, semesters,
-  classes, subjects, lecturers, assignments and students. No code change.
+- **New major:** Admin → Majors → Add. Set its **Generation** (academic year) in
+  the same form, then add its semesters, classes, subjects, lecturers, assignments
+  and students. No code change.
+- **Generations:** a generation *is* an `AcademicYears` row. Edit it from the major's
+  form or from **Admin → Generations**; reports print the generation under the title.
 - **Multiple academic years/semesters:** create additional `AcademicYears`/
   `Semesters` and assign subjects per term.
 - **Different lecturer per term:** create a new `SubjectAssignment`; old attendance

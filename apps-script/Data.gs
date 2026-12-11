@@ -137,6 +137,8 @@ function listAssignments(session, payload) {
   var subjects = readTable('Subjects');
   var lecturers = readTable('Lecturers');
   var majors = readTable('Majors');
+  var years = readTable('AcademicYears');
+  var semesters = readTable('Semesters');
 
   if (session.role === 'Lecturer') {
     rows = rows.filter(function (r) { return String(r.LecturerID) === String(session.linkedId); });
@@ -157,10 +159,13 @@ function listAssignments(session, payload) {
     var sub = byId(subjects, 'SubjectID', r.SubjectID);
     var lec = byId(lecturers, 'LecturerID', r.LecturerID);
     var maj = byId(majors, 'MajorID', r.MajorID);
+    var yr = byId(years, 'YearID', r.YearID);
+    var sem = byId(semesters, 'SemesterID', r.SemesterID);
     return {
       assignmentId: r.AssignmentID,
       majorId: r.MajorID, majorName: maj ? maj.MajorName : '',
-      yearId: r.YearID, semesterId: r.SemesterID,
+      yearId: r.YearID, yearLabel: yr ? yr.YearLabel : '',
+      semesterId: r.SemesterID, semesterName: sem ? sem.SemesterName : '',
       classId: r.ClassID, className: cls ? cls.ClassName : '',
       subjectId: r.SubjectID, subjectCode: sub ? sub.SubjectCode : '', subjectName: sub ? sub.SubjectName : '',
       lecturerId: r.LecturerID, lecturerName: lec ? lec.FullName : '',

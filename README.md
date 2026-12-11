@@ -17,12 +17,14 @@ A serverless attendance platform for a university department, built for the
 ## Highlights
 
 - Role-based access: **Administrator / Lecturer / Student**
-- Cascading attendance flow: Major → Academic Year → Semester → Class → Subject → Date
+- Cascading attendance flow: Major → Generation (Academic Year) → Semester → Class → Subject → Date
+- **Generations:** a major's generation is its academic year (e.g. `2025-2026`); edit it in Administration → Majors and it appears on reports
 - Attendance statuses: **Present, Absent, Late, Excused**
 - Duplicate-proof saving (one record per student + subject + class + date + session)
 - **QR self check-in:** lecturer opens a session with a **15 / 30 / 60-minute** scan window (editable while open), students scan/enter a code, lecturer approves Present/Late
 - **Evening sessions (5:30 PM start):** scans up to 5:45 PM are on time; later scans are **Late by the minutes since 5:30 PM**
 - Corrections keep a full **audit log**
+- **One-click database backup** into a separate Google Sheet (Admin → Backup)
 - Metadata-driven admin console (add majors, subjects, classes, lecturers, users…)
 - Dashboard with counts, today's summary, attendance % by subject and recent records
 - Student self-service portal (read-only)
@@ -52,6 +54,7 @@ attendance/
 │  ├─ Reports.gs              ← percentages + student view
 │  ├─ Dashboard.gs            ← dashboard aggregation
 │  ├─ Admin.gs                ← generic CRUD + user management
+│  ├─ Backup.gs               ← copy all tables into a separate Google Sheet
 │  ├─ Setup.gs                ← one-time DB bootstrap + Network Engineering seed
 │  └─ Code.gs                 ← doGet/doPost router + role enforcement
 └─ docs/                      ← FRONTEND (GitHub Pages publishes this folder)
